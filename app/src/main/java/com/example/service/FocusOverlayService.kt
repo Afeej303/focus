@@ -12,6 +12,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -117,7 +118,14 @@ class FocusOverlayService : Service() {
             return START_NOT_STICKY
         }
 
+        // Always promote immediately after startForegroundService() so Android never throws
+        // ForegroundServiceDidNotStartInTimeException even if the window just ended.
+        val initialState = FocusSessionController.timerState.value
+        val initialNotification = buildNotification(initialState.sessionTitle, initialState.formattedTime)
+        promoteToForeground(initialNotification)
+
         if (!FocusSessionController.isFocusActiveNow(applicationContext)) {
+            isRunning = false
             removeOverlayWindow()
             stopForegroundCompat()
             stopSelf()
@@ -130,6 +138,19 @@ class FocusOverlayService : Service() {
         )
         val state = FocusSessionController.timerState.value
         val notification = buildNotification(state.sessionTitle, state.formattedTime)
+        promoteToForeground(notification)
+        isRunning = true
+
+        if (Settings.canDrawOverlays(this)) {
+            attachOverlayWindowIfNeeded()
+        }
+
+        FocusSessionController.ensureUiRefreshLoopRunning(applicationContext)
+        observeSessionForNotificationAndLifecycle()
+        return START_STICKY
+    }
+
+    private fun promoteToForeground(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceCompat.startForeground(
                 this,
@@ -140,15 +161,6 @@ class FocusOverlayService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        isRunning = true
-
-        if (Settings.canDrawOverlays(this)) {
-            attachOverlayWindowIfNeeded()
-        }
-
-        FocusSessionController.ensureUiRefreshLoopRunning(applicationContext)
-        observeSessionForNotificationAndLifecycle()
-        return START_STICKY
     }
 
     override fun onDestroy() {
@@ -505,18 +517,22 @@ class FocusOverlayService : Service() {
         var isRunning: Boolean = false
             private set
 
+        private const val TAG = "FocusOverlayService"
         private const val CHANNEL_ID = "vesper_focus_lock_channel"
         private const val NOTIFICATION_ID = 1042
         private const val ACTION_START = "com.example.action.START_FOCUS_OVERLAY"
         private const val ACTION_STOP = "com.example.action.STOP_FOCUS_OVERLAY"
 
-        fun startOrUpdate(context: Context) {
+        fun startOrUpdate(context: Context): Boolean {
             val intent = Intent(context, FocusOverlayService::class.java).apply {
                 action = ACTION_START
             }
-            runCatching {
+            return runCatching {
                 ContextCompat.startForegroundService(context, intent)
-            }
+                true
+            }.onFailure { error ->
+                Log.w(TAG, "Unable to start FocusOverlayService from current state: ${error.message}")
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {

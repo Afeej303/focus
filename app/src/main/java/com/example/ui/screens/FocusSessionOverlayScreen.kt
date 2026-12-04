@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,17 +32,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
@@ -67,15 +66,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.AllowedAppRuleEntity
 import com.example.data.AppRuleMode
 import com.example.data.CustomAllowedAppEntity
 import com.example.service.FocusSessionController
+import com.example.service.FocusWindowEngine
 import com.example.ui.components.NeuDepth
-import com.example.ui.components.iconForAppKey
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
 import com.example.ui.state.ActiveTimerState
@@ -87,7 +86,6 @@ import com.example.ui.theme.VesperOnSurface
 import com.example.ui.theme.VesperOnSurfaceVariant
 import com.example.ui.theme.VesperPrimary
 import com.example.ui.theme.VesperPrimaryContainer
-import com.example.ui.theme.VesperSuccess
 import com.example.ui.theme.VesperSurfaceContainer
 import com.example.ui.theme.VesperSurfaceContainerHigh
 import com.example.ui.theme.VesperSurfaceContainerLow
@@ -95,8 +93,7 @@ import com.example.ui.theme.VesperSurfaceContainerLowest
 import com.example.ui.theme.VesperSurfaceDim
 
 private sealed interface OverlayDialog {
-    data object NotesDrawer : OverlayDialog
-    data object AmbientAudioDrawer : OverlayDialog
+    data object CustomDuration : OverlayDialog
     data class AppFallback(val appName: String, val detail: String) : OverlayDialog
 }
 
@@ -108,8 +105,8 @@ fun FocusSessionOverlayScreen(
     isScreenInteractive: Boolean = true,
     onStartFocus: () -> Unit,
     onSelectDurationMinutes: (Int) -> Unit = {},
-    onSaveNotes: (String) -> Unit,
-    onSelectAmbientTrack: (AmbientTrack) -> Unit,
+    onSaveNotes: (String) -> Unit = {},
+    onSelectAmbientTrack: (AmbientTrack) -> Unit = {},
     onOpenRules: () -> Unit,
     onOpenApps: () -> Unit = onOpenRules,
     onRequestOverlayPermission: () -> Unit,
@@ -132,19 +129,6 @@ fun FocusSessionOverlayScreen(
                 .filter { it.mode == AppRuleMode.BLOCKED }
                 .map { it.packageName }
                 .toSet()
-        }
-    }
-
-    val handleOpenApp: (AllowedAppRuleEntity) -> Unit = { rule ->
-        when (rule.iconKey) {
-            "notes" -> activeDialog = OverlayDialog.NotesDrawer
-            "audio" -> activeDialog = OverlayDialog.AmbientAudioDrawer
-            else -> {
-                val launched = FocusSessionController.openPermittedExternalApp(context, rule)
-                if (!launched) {
-                    activeDialog = OverlayDialog.AppFallback(rule.appName, rule.permissionMode)
-                }
-            }
         }
     }
 
@@ -199,6 +183,7 @@ fun FocusSessionOverlayScreen(
                             showQuickDurations = !isLocked && !isSystemOverlayWindow,
                             isScreenInteractive = isScreenInteractive,
                             onSelectDurationMinutes = onSelectDurationMinutes,
+                            onOpenCustomDuration = { activeDialog = OverlayDialog.CustomDuration },
                             onStartFocus = onStartFocus,
                         )
                     }
@@ -223,12 +208,10 @@ fun FocusSessionOverlayScreen(
                             AntiBypassHintBanner(onSetupClick = onOpenRules)
                         }
                         AllowedAppsSection(
-                            permittedApps = uiState.permittedAppRules,
                             customAllowedApps = uiState.customAllowedApps,
                             blockedPackages = blockedPackages,
                             isLocked = isLocked,
-                            activeAmbientTrack = uiState.activeAmbientTrack,
-                            onOpenApp = handleOpenApp,
+                            canManageApps = !isLocked && !isSystemOverlayWindow,
                             onOpenCustomApp = handleOpenCustomApp,
                             onOpenRules = onOpenApps,
                         )
@@ -271,18 +254,19 @@ fun FocusSessionOverlayScreen(
                             showQuickDurations = !isLocked && !isSystemOverlayWindow,
                             isScreenInteractive = isScreenInteractive,
                             onSelectDurationMinutes = onSelectDurationMinutes,
+                            onOpenCustomDuration = { activeDialog = OverlayDialog.CustomDuration },
                             onStartFocus = onStartFocus,
                         )
                     }
 
                     item(key = "allowed_apps_header") {
                         AllowedAppsHeader(
-                            permittedCount = uiState.permittedAppRules.size + uiState.customAllowedApps.size,
+                            permittedCount = uiState.customAllowedApps.size,
                             isLocked = isLocked,
                         )
                     }
 
-                    if (uiState.permittedAppRules.isEmpty() && uiState.customAllowedApps.isEmpty()) {
+                    if (uiState.customAllowedApps.isEmpty()) {
                         item(key = "allowed_apps_empty") {
                             EmptyAllowedAppsCard(
                                 canManageRules = !isLocked && !isSystemOverlayWindow,
@@ -290,17 +274,6 @@ fun FocusSessionOverlayScreen(
                             )
                         }
                     } else {
-                        items(
-                            items = uiState.permittedAppRules,
-                            key = { "builtin_${it.id}" },
-                        ) { rule ->
-                            AllowedAppRow(
-                                rule = rule,
-                                isLocked = isLocked,
-                                isAudioPlaying = rule.iconKey == "audio" && uiState.activeAmbientTrack != AmbientTrack.NONE,
-                                onClick = { handleOpenApp(rule) },
-                            )
-                        }
                         items(
                             items = uiState.customAllowedApps,
                             key = { "custom_${it.packageName}" },
@@ -318,21 +291,15 @@ fun FocusSessionOverlayScreen(
         }
 
         when (activeDialog) {
-            is OverlayDialog.NotesDrawer -> {
-                FocusNotesDialog(
-                    initialNotes = uiState.preferences.focusNotesText,
+            is OverlayDialog.CustomDuration -> {
+                val previewMinutes = ((uiState.timer.remainingSeconds + 59) / 60).coerceAtLeast(1)
+                CustomDurationDialog(
+                    initialMinutes = previewMinutes,
                     onDismiss = { activeDialog = null },
-                    onSave = { text ->
-                        onSaveNotes(text)
+                    onConfirm = { mins ->
+                        onSelectDurationMinutes(mins)
                         activeDialog = null
                     },
-                )
-            }
-            is OverlayDialog.AmbientAudioDrawer -> {
-                AmbientAudioDialog(
-                    activeTrack = uiState.activeAmbientTrack,
-                    onSelectTrack = onSelectAmbientTrack,
-                    onDismiss = { activeDialog = null },
                 )
             }
             is OverlayDialog.AppFallback -> {
@@ -515,6 +482,7 @@ private fun DialSection(
     showQuickDurations: Boolean,
     isScreenInteractive: Boolean,
     onSelectDurationMinutes: (Int) -> Unit,
+    onOpenCustomDuration: () -> Unit,
     onStartFocus: () -> Unit,
 ) {
     val quickDurations = remember { listOf(15, 25, 45, 60, 90) }
@@ -725,6 +693,46 @@ private fun DialSection(
                         )
                     }
                 }
+
+                val isCustomSelected = previewMinutes !in quickDurations
+                Box(
+                    modifier = Modifier
+                        .testTag("focus_duration_chip_custom")
+                        .minimumInteractiveComponentSize()
+                        .then(
+                            if (isCustomSelected) {
+                                Modifier.neuPressed(
+                                    cornerRadius = 999.dp,
+                                    backgroundColor = VesperSurfaceContainerLow,
+                                )
+                            } else {
+                                Modifier.neuRaised(
+                                    cornerRadius = 999.dp,
+                                    backgroundColor = VesperSurfaceContainer,
+                                    depth = NeuDepth.RaisedSmall,
+                                )
+                            }
+                        )
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(color = VesperPrimary),
+                            role = Role.Button,
+                            onClick = onOpenCustomDuration,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isCustomSelected) {
+                            stringResource(R.string.focus_custom_duration_selected, previewMinutes)
+                        } else {
+                            stringResource(R.string.focus_custom_duration_chip)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isCustomSelected) VesperPrimary else VesperOnSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -794,12 +802,10 @@ private fun AllowedAppsHeader(
 
 @Composable
 private fun AllowedAppsSection(
-    permittedApps: List<AllowedAppRuleEntity>,
     customAllowedApps: List<CustomAllowedAppEntity>,
     blockedPackages: Set<String>,
     isLocked: Boolean,
-    activeAmbientTrack: AmbientTrack,
-    onOpenApp: (AllowedAppRuleEntity) -> Unit,
+    canManageApps: Boolean,
     onOpenCustomApp: (CustomAllowedAppEntity) -> Unit,
     onOpenRules: () -> Unit,
 ) {
@@ -808,20 +814,12 @@ private fun AllowedAppsSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AllowedAppsHeader(
-            permittedCount = permittedApps.size + customAllowedApps.size,
+            permittedCount = customAllowedApps.size,
             isLocked = isLocked,
         )
-        if (permittedApps.isEmpty() && customAllowedApps.isEmpty()) {
-            EmptyAllowedAppsCard(canManageRules = !isLocked, onOpenRules = onOpenRules)
+        if (customAllowedApps.isEmpty()) {
+            EmptyAllowedAppsCard(canManageRules = canManageApps, onOpenRules = onOpenRules)
         } else {
-            permittedApps.forEach { rule ->
-                AllowedAppRow(
-                    rule = rule,
-                    isLocked = isLocked,
-                    isAudioPlaying = rule.iconKey == "audio" && activeAmbientTrack != AmbientTrack.NONE,
-                    onClick = { onOpenApp(rule) },
-                )
-            }
             customAllowedApps.forEach { customApp ->
                 CustomOverlayAllowedAppRow(
                     app = customApp,
@@ -918,84 +916,6 @@ private fun CustomOverlayAllowedAppRow(
 }
 
 @Composable
-private fun AllowedAppRow(
-    rule: AllowedAppRuleEntity,
-    isLocked: Boolean,
-    isAudioPlaying: Boolean,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(20.dp)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("allowed_app_row_${rule.iconKey}")
-            .neuRaised(
-                cornerRadius = 20.dp,
-                backgroundColor = VesperSurfaceContainer,
-                depth = NeuDepth.RaisedSmall,
-            )
-            .clip(shape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(color = VesperPrimary),
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .neuPressed(
-                        cornerRadius = 8.dp,
-                        backgroundColor = VesperSurfaceContainerLow,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = iconForAppKey(rule.iconKey),
-                    contentDescription = rule.appName,
-                    tint = if (rule.isHighlighted || isAudioPlaying || isLocked) {
-                        VesperPrimary
-                    } else {
-                        VesperOnSurface
-                    },
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            Column {
-                Text(
-                    text = rule.appName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = VesperOnSurface,
-                )
-                Text(
-                    text = if (isAudioPlaying) "Playing soundscape" else rule.permissionMode,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isAudioPlaying) VesperSuccess else VesperOnSurfaceVariant,
-                )
-            }
-        }
-
-        Text(
-            text = stringResource(R.string.overlay_open_action),
-            style = MaterialTheme.typography.labelSmall,
-            color = VesperPrimary,
-            modifier = Modifier.padding(start = 8.dp),
-        )
-    }
-}
-
-@Composable
 private fun EmptyAllowedAppsCard(
     canManageRules: Boolean,
     onOpenRules: () -> Unit,
@@ -1042,263 +962,6 @@ private fun EmptyAllowedAppsCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = VesperOnPrimary,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FocusNotesDialog(
-    initialNotes: String,
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
-) {
-    var notes by remember(initialNotes) { mutableStateOf(initialNotes) }
-
-    SafeBackHandler(enabled = true, onBack = onDismiss)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(VesperSurfaceContainerLowest.copy(alpha = 0.84f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            )
-            .imePadding()
-            .padding(16.dp),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 480.dp)
-                .neuRaised(
-                    cornerRadius = 28.dp,
-                    backgroundColor = VesperSurfaceContainer,
-                    depth = NeuDepth.Raised,
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.notes_sheet_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = VesperOnSurface,
-                )
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .neuRaised(
-                            backgroundColor = VesperSurfaceContainerHigh,
-                            depth = NeuDepth.RaisedSmall,
-                            isCircle = true,
-                        )
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.modal_close),
-                        tint = VesperOnSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp)
-                    .neuPressed(
-                        cornerRadius = 16.dp,
-                        backgroundColor = VesperSurfaceContainerLow,
-                    )
-                    .padding(16.dp),
-            ) {
-                if (notes.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.notes_sheet_placeholder),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VesperOnSurfaceVariant,
-                    )
-                }
-                BasicTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = VesperOnSurface),
-                    cursorBrush = SolidColor(VesperPrimary),
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .neuRaised(
-                        cornerRadius = 999.dp,
-                        backgroundColor = VesperPrimary,
-                        depth = NeuDepth.RaisedSmall,
-                    )
-                    .clip(CircleShape)
-                    .clickable { onSave(notes) }
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.notes_sheet_save),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = VesperOnPrimary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AmbientAudioDialog(
-    activeTrack: AmbientTrack,
-    onSelectTrack: (AmbientTrack) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val tracks = remember {
-        listOf(
-            AmbientTrack.NIGHT_RAIN to R.string.audio_track_rain,
-            AmbientTrack.BROWN_NOISE to R.string.audio_track_brown_noise,
-            AmbientTrack.VESPER_HUM to R.string.audio_track_vesper_hum,
-        )
-    }
-
-    SafeBackHandler(enabled = true, onBack = onDismiss)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(VesperSurfaceContainerLowest.copy(alpha = 0.84f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            )
-            .padding(16.dp),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 480.dp)
-                .neuRaised(
-                    cornerRadius = 28.dp,
-                    backgroundColor = VesperSurfaceContainer,
-                    depth = NeuDepth.Raised,
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.audio_sheet_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = VesperOnSurface,
-                    )
-                    Text(
-                        text = stringResource(R.string.audio_sheet_subtitle),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VesperOnSurfaceVariant,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .neuRaised(
-                            backgroundColor = VesperSurfaceContainerHigh,
-                            depth = NeuDepth.RaisedSmall,
-                            isCircle = true,
-                        )
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.modal_close),
-                        tint = VesperOnSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            tracks.forEach { (track, titleRes) ->
-                val isPlaying = activeTrack == track
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isPlaying) {
-                                Modifier.neuPressed(
-                                    cornerRadius = 16.dp,
-                                    backgroundColor = VesperSurfaceContainerLow,
-                                )
-                            } else {
-                                Modifier.neuRaised(
-                                    cornerRadius = 16.dp,
-                                    backgroundColor = VesperSurfaceContainerHigh,
-                                    depth = NeuDepth.RaisedSmall,
-                                )
-                            }
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onSelectTrack(track) }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MusicNote,
-                            contentDescription = null,
-                            tint = if (isPlaying) VesperPrimary else VesperOnSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = stringResource(titleRes),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isPlaying) VesperPrimary else VesperOnSurface,
-                        )
-                    }
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Outlined.Stop else Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = if (isPlaying) VesperPrimary else VesperOnSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
             }
         }
     }
@@ -1367,6 +1030,231 @@ private fun AppLaunchFallbackDialog(
             ) {
                 Text(
                     text = stringResource(R.string.close_action),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = VesperOnPrimary,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomDurationDialog(
+    initialMinutes: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    val quickCustomPresets = remember { listOf(10, 20, 30, 50, 120, 180) }
+    var minutesText by remember(initialMinutes) {
+        mutableStateOf(initialMinutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES).toString())
+    }
+    fun resolvedMinutes(): Int =
+        minutesText.toIntOrNull()?.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES) ?: initialMinutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
+
+    SafeBackHandler(enabled = true, onBack = onDismiss)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(VesperSurfaceContainerLowest.copy(alpha = 0.84f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            )
+            .imePadding()
+            .padding(16.dp),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 480.dp)
+                .neuRaised(
+                    cornerRadius = 28.dp,
+                    backgroundColor = VesperSurfaceContainer,
+                    depth = NeuDepth.Raised,
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = stringResource(R.string.focus_custom_duration_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = VesperOnSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.focus_custom_duration_subtitle),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VesperOnSurfaceVariant,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .neuRaised(
+                            backgroundColor = VesperSurfaceContainerHigh,
+                            depth = NeuDepth.RaisedSmall,
+                            isCircle = true,
+                        )
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.modal_close),
+                        tint = VesperOnSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .neuPressed(
+                        cornerRadius = 16.dp,
+                        backgroundColor = VesperSurfaceContainerLow,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .testTag("custom_duration_dec")
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            val current = resolvedMinutes()
+                            val step = if (current <= 15) 1 else 5
+                            minutesText = (current - step).coerceAtLeast(1).toString()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("−", style = MaterialTheme.typography.titleLarge, color = VesperPrimary)
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BasicTextField(
+                        value = minutesText,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(4)
+                            val parsed = digits.toIntOrNull()
+                            minutesText = if (parsed != null && parsed > FocusWindowEngine.MAX_WINDOW_MINUTES) {
+                                FocusWindowEngine.MAX_WINDOW_MINUTES.toString()
+                            } else {
+                                digits
+                            }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = MaterialTheme.typography.displayMedium.fontFamily,
+                            fontFeatureSettings = "tnum",
+                            textAlign = TextAlign.End,
+                            color = VesperPrimary,
+                        ),
+                        cursorBrush = SolidColor(VesperPrimary),
+                        modifier = Modifier
+                            .width(72.dp)
+                            .testTag("custom_duration_input"),
+                    )
+                    Text(
+                        text = stringResource(R.string.modal_minutes_unit),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VesperOnSurfaceVariant,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .testTag("custom_duration_inc")
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            val current = resolvedMinutes()
+                            val step = if (current < 15) 1 else 5
+                            minutesText = (current + step)
+                                .coerceAtMost(FocusWindowEngine.MAX_WINDOW_MINUTES)
+                                .toString()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("+", style = MaterialTheme.typography.titleLarge, color = VesperPrimary)
+                }
+            }
+
+            val parsedCurrent = minutesText.toIntOrNull()
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quickCustomPresets.forEach { preset ->
+                    val selected = parsedCurrent == preset
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (selected) {
+                                    Modifier.neuPressed(
+                                        cornerRadius = 999.dp,
+                                        backgroundColor = VesperSurfaceContainerLow,
+                                    )
+                                } else {
+                                    Modifier.neuRaised(
+                                        cornerRadius = 999.dp,
+                                        backgroundColor = VesperSurfaceContainerHigh,
+                                        depth = NeuDepth.RaisedSmall,
+                                    )
+                                }
+                            )
+                            .clip(CircleShape)
+                            .clickable { minutesText = preset.toString() }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = "${preset}m",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) VesperPrimary else VesperOnSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_duration_confirm_button")
+                    .minimumInteractiveComponentSize()
+                    .neuRaised(
+                        cornerRadius = 999.dp,
+                        backgroundColor = VesperPrimary,
+                        depth = NeuDepth.RaisedSmall,
+                    )
+                    .clip(CircleShape)
+                    .clickable { onConfirm(resolvedMinutes()) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.focus_custom_duration_confirm),
                     style = MaterialTheme.typography.labelMedium,
                     color = VesperOnPrimary,
                 )

@@ -17,6 +17,7 @@ import com.example.service.FocusScheduleScheduler
 import com.example.service.FocusWindowEngine
 import com.example.service.FocusWindowSource
 import com.example.service.ForegroundUsageCache
+import com.example.service.PersistedManualWindow
 import com.example.service.PrayerConfigMutation
 import com.example.service.TimeLockEngine
 import com.example.service.TimeLockMode
@@ -1860,6 +1861,136 @@ class ExampleUnitTest {
                 ),
             )
         }
+    }
+
+    @Test
+    fun oneTimeSchedule_firesOnceAtScheduledTimeAndDoesNotRepeatNextWeek() {
+        val tz = TimeZone.getTimeZone("America/New_York")
+        val nowCal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.AUGUST, 12, 14, 0, 0) // Wednesday 14:00
+            set(Calendar.MILLISECOND, 0)
+        }
+        val nowMillis = nowCal.timeInMillis
+
+        // 14:27 today is in the future -> schedules for today 14:27
+        val startToday = FocusWindowEngine.computeNextOneTimeStartMillis(
+            hour24 = 14,
+            minute = 27,
+            nowMillis = nowMillis,
+            timeZone = tz,
+        )
+        assertEquals(nowMillis + 27 * 60_000L, startToday)
+
+        // 13:59 already passed today -> schedules for tomorrow 13:59
+        val startTomorrow = FocusWindowEngine.computeNextOneTimeStartMillis(
+            hour24 = 13,
+            minute = 59,
+            nowMillis = nowMillis,
+            timeZone = tz,
+        )
+        assertTrue("Passed time today must roll to tomorrow", startTomorrow > nowMillis)
+        val tomorrowCal = Calendar.getInstance(tz).apply { timeInMillis = startTomorrow }
+        assertEquals(13, tomorrowCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(13, tomorrowCal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(59, tomorrowCal.get(Calendar.MINUTE))
+
+        // Build a one-time schedule with custom minute (14:27) and custom duration (37m)
+        val oneTimeSchedule = FocusScheduleEntity(
+            id = 42L,
+            label = "One-Time Exam Prep",
+            hour24 = 14,
+            minute = 27,
+            durationMinutes = 37,
+            daysMask = "",
+            isEnabled = true,
+            oneTimeStartMillis = startToday,
+        )
+        assertTrue(oneTimeSchedule.isOneTime)
+        assertTrue(oneTimeSchedule.activeDays.isEmpty())
+
+        // Before start: upcoming window & alarm trigger both point to startToday
+        val upcomingBefore = FocusWindowEngine.computeNextUpcomingWindow(
+            nowMillis = nowMillis,
+            schedules = listOf(oneTimeSchedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            timeZone = tz,
+        )
+        assertNotNull(upcomingBefore)
+        assertEquals(startToday, upcomingBefore!!.startTimeMillis)
+        assertEquals(startToday + 37 * 60_000L, upcomingBefore.endTimeMillis)
+        assertEquals(
+            startToday,
+            FocusScheduleScheduler.computeNextTriggerMillis(oneTimeSchedule, nowMillis = nowMillis, timeZone = tz),
+        )
+
+        // At start and mid-window: active!
+        val atStartEval = FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = startToday,
+            nowElapsedMillis = 10_000L,
+            manualWindow = PersistedManualWindow(),
+            schedules = listOf(oneTimeSchedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            timeZone = tz,
+        )
+        assertTrue("One-time schedule must be active at exact start time", atStartEval.isActive)
+        assertEquals("One-Time Exam Prep", atStartEval.activeWindow!!.title)
+        assertEquals(startToday + 37 * 60_000L, atStartEval.activeWindow!!.endTimeMillis)
+
+        // Immediately after end (37m later): inactive!
+        val afterEndEval = FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = startToday + 37 * 60_000L,
+            nowElapsedMillis = 10_000L + 37 * 60_000L,
+            manualWindow = PersistedManualWindow(),
+            schedules = listOf(oneTimeSchedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            timeZone = tz,
+        )
+        assertFalse("One-time schedule must end at exact duration", afterEndEval.isActive)
+
+        // Next week on the exact same weekday & time: MUST NOT repeat!
+        val nextWeekMid = startToday + 7L * 24L * 60L * 60_000L + 10 * 60_000L
+        val nextWeekEval = FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = nextWeekMid,
+            nowElapsedMillis = 10_000L,
+            manualWindow = PersistedManualWindow(),
+            schedules = listOf(oneTimeSchedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            timeZone = tz,
+        )
+        assertFalse("One-time schedule must NEVER repeat next week", nextWeekEval.isActive)
+        assertNull(
+            "One-time schedule must not produce another alarm trigger after its start",
+            FocusScheduleScheduler.computeNextTriggerMillis(oneTimeSchedule, nowMillis = startToday + 1_000L, timeZone = tz),
+        )
+    }
+
+    @Test
+    fun scheduleScheduler_triggersEvenWithinOneSecondOfScheduledMinute() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val targetCal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.AUGUST, 12, 15, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val targetMillis = targetCal.timeInMillis
+        val schedule = FocusScheduleEntity(
+            id = 7L,
+            label = "Exact Boundary",
+            hour24 = 15,
+            minute = 0,
+            durationMinutes = 30,
+            daysMask = "0,1,2,3,4,5,6",
+            isEnabled = true,
+        )
+        val next = FocusScheduleScheduler.computeNextTriggerMillis(
+            schedule = schedule,
+            nowMillis = targetMillis - 500L,
+            timeZone = tz,
+        )
+        assertEquals("Alarm 500ms away must still trigger today rather than skipping a day", targetMillis, next)
     }
 }
 

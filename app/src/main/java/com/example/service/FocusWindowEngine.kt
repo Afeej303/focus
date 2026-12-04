@@ -395,44 +395,67 @@ object FocusWindowEngine {
             }
         }
 
-        // 2. Enabled recurring schedules (check yesterday, today, and tomorrow in pinned timeZone)
+        // 2. Enabled schedules (one-time and recurring in pinned timeZone)
         if (autoStartSchedules) {
             val baseCal = Calendar.getInstance(timeZone).apply {
                 timeInMillis = effectiveNow
             }
             schedules
-                .filter { it.isEnabled && it.activeDays.isNotEmpty() }
+                .filter { it.isEnabled }
                 .forEach { schedule ->
                     val durationMinutes = schedule.durationMinutes.coerceIn(1, MAX_WINDOW_MINUTES)
                     val durationMillis = durationMinutes * 60_000L
-                    for (dayOffset in -1..1) {
-                        val probe = (baseCal.clone() as Calendar).apply {
-                            add(Calendar.DAY_OF_YEAR, dayOffset)
-                            set(Calendar.HOUR_OF_DAY, schedule.hour24.coerceIn(0, 23))
-                            set(Calendar.MINUTE, schedule.minute.coerceIn(0, 59))
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        val dayIndex = calendarDayToMaskIndex(probe.get(Calendar.DAY_OF_WEEK))
-                        if (dayIndex !in schedule.activeDays) continue
-
-                        val startMillis = probe.timeInMillis
-                        val endMillis = startMillis + durationMillis
-                        if (endMillis > manualWindow.dismissedUntilMillis) {
-                            considerBoundary(startMillis)
-                            considerBoundary(endMillis)
-                        }
-                        if (effectiveNow >= startMillis && effectiveNow < endMillis &&
-                            endMillis > manualWindow.dismissedUntilMillis
-                        ) {
-                            candidates.add(
-                                ActiveFocusWindow(
-                                    title = schedule.label.ifBlank { "Focus Session" },
-                                    startTimeMillis = startMillis,
-                                    endTimeMillis = endMillis,
-                                    source = FocusWindowSource.SCHEDULE,
+                    if (schedule.isOneTime) {
+                        val startMillis = schedule.oneTimeStartMillis
+                        if (startMillis > 0L) {
+                            val endMillis = startMillis + durationMillis
+                            if (endMillis > manualWindow.dismissedUntilMillis) {
+                                considerBoundary(startMillis)
+                                considerBoundary(endMillis)
+                            }
+                            if (effectiveNow >= startMillis && effectiveNow < endMillis &&
+                                endMillis > manualWindow.dismissedUntilMillis
+                            ) {
+                                candidates.add(
+                                    ActiveFocusWindow(
+                                        title = schedule.label.ifBlank { "Focus Session" },
+                                        startTimeMillis = startMillis,
+                                        endTimeMillis = endMillis,
+                                        source = FocusWindowSource.SCHEDULE,
+                                    )
                                 )
-                            )
+                            }
+                        }
+                    } else {
+                        for (dayOffset in -1..1) {
+                            val probe = (baseCal.clone() as Calendar).apply {
+                                add(Calendar.DAY_OF_YEAR, dayOffset)
+                                set(Calendar.HOUR_OF_DAY, schedule.hour24.coerceIn(0, 23))
+                                set(Calendar.MINUTE, schedule.minute.coerceIn(0, 59))
+                                set(Calendar.SECOND, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }
+                            val dayIndex = calendarDayToMaskIndex(probe.get(Calendar.DAY_OF_WEEK))
+                            if (dayIndex !in schedule.activeDays) continue
+
+                            val startMillis = probe.timeInMillis
+                            val endMillis = startMillis + durationMillis
+                            if (endMillis > manualWindow.dismissedUntilMillis) {
+                                considerBoundary(startMillis)
+                                considerBoundary(endMillis)
+                            }
+                            if (effectiveNow >= startMillis && effectiveNow < endMillis &&
+                                endMillis > manualWindow.dismissedUntilMillis
+                            ) {
+                                candidates.add(
+                                    ActiveFocusWindow(
+                                        title = schedule.label.ifBlank { "Focus Session" },
+                                        startTimeMillis = startMillis,
+                                        endTimeMillis = endMillis,
+                                        source = FocusWindowSource.SCHEDULE,
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -521,20 +544,11 @@ object FocusWindowEngine {
 
         if (autoStartSchedules) {
             schedules
-                .filter { it.isEnabled && it.activeDays.isNotEmpty() }
+                .filter { it.isEnabled }
                 .forEach { schedule ->
                     val durationMillis = schedule.durationMinutes.coerceIn(1, MAX_WINDOW_MINUTES) * 60_000L
-                    for (dayOffset in 0..7) {
-                        val probe = (baseCal.clone() as Calendar).apply {
-                            add(Calendar.DAY_OF_YEAR, dayOffset)
-                            set(Calendar.HOUR_OF_DAY, schedule.hour24.coerceIn(0, 23))
-                            set(Calendar.MINUTE, schedule.minute.coerceIn(0, 59))
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        val dayIndex = calendarDayToMaskIndex(probe.get(Calendar.DAY_OF_WEEK))
-                        if (dayIndex !in schedule.activeDays) continue
-                        val startMillis = probe.timeInMillis
+                    if (schedule.isOneTime) {
+                        val startMillis = schedule.oneTimeStartMillis
                         if (startMillis > nowMillis) {
                             consider(
                                 UpcomingFocusWindow(
@@ -544,7 +558,30 @@ object FocusWindowEngine {
                                     source = FocusWindowSource.SCHEDULE,
                                 ),
                             )
-                            break
+                        }
+                    } else {
+                        for (dayOffset in 0..7) {
+                            val probe = (baseCal.clone() as Calendar).apply {
+                                add(Calendar.DAY_OF_YEAR, dayOffset)
+                                set(Calendar.HOUR_OF_DAY, schedule.hour24.coerceIn(0, 23))
+                                set(Calendar.MINUTE, schedule.minute.coerceIn(0, 59))
+                                set(Calendar.SECOND, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }
+                            val dayIndex = calendarDayToMaskIndex(probe.get(Calendar.DAY_OF_WEEK))
+                            if (dayIndex !in schedule.activeDays) continue
+                            val startMillis = probe.timeInMillis
+                            if (startMillis > nowMillis) {
+                                consider(
+                                    UpcomingFocusWindow(
+                                        title = schedule.label.ifBlank { "Focus Session" },
+                                        startTimeMillis = startMillis,
+                                        endTimeMillis = startMillis + durationMillis,
+                                        source = FocusWindowSource.SCHEDULE,
+                                    ),
+                                )
+                                break
+                            }
                         }
                     }
                 }
@@ -578,6 +615,29 @@ object FocusWindowEngine {
         }
 
         return earliest
+    }
+
+    /**
+     * Computes the next strict-future start timestamp for a one-time schedule at [hour24]:[minute]
+     * in the pinned [timeZone] (today if strictly after [nowMillis], otherwise tomorrow).
+     */
+    fun computeNextOneTimeStartMillis(
+        hour24: Int,
+        minute: Int,
+        nowMillis: Long,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): Long {
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, hour24.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        if (cal.timeInMillis <= nowMillis) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return cal.timeInMillis
     }
 
     fun calendarDayToMaskIndex(dayOfWeek: Int): Int = when (dayOfWeek) {

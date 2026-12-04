@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.example.MainActivity
 import com.example.data.FocusScheduleEntity
 import com.example.prayer.AdhanPrayerCalculator
 import com.example.prayer.PrayerName
@@ -23,6 +24,12 @@ object FocusScheduleScheduler {
     const val EXTRA_PRAYER_NAME = "extra_prayer_name"
 
     const val ACTION_WINDOW_END = "com.example.action.FOCUS_WINDOW_END"
+
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+        return runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
+    }
 
     fun syncAllSchedules(
         context: Context,
@@ -100,7 +107,7 @@ object FocusScheduleScheduler {
         )
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pendingIntent = buildPrayerPendingIntent(context, prayer)
-        scheduleExactOrInexact(alarmManager, triggerAtMillis, pendingIntent)
+        scheduleStartAlarm(context, alarmManager, triggerAtMillis, pendingIntent)
     }
 
     private fun cancelPrayerAlarm(context: Context, prayer: PrayerName) {
@@ -125,10 +132,14 @@ object FocusScheduleScheduler {
         schedule: FocusScheduleEntity,
         timeZone: TimeZone = TimeZone.getDefault(),
     ) {
-        val triggerAtMillis = computeNextTriggerMillis(schedule, timeZone = timeZone) ?: return
+        val triggerAtMillis = computeNextTriggerMillis(schedule, timeZone = timeZone)
+        if (triggerAtMillis == null) {
+            cancelAlarm(context, schedule.id)
+            return
+        }
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pendingIntent = buildPendingIntent(context, schedule)
-        scheduleExactOrInexact(alarmManager, triggerAtMillis, pendingIntent)
+        scheduleStartAlarm(context, alarmManager, triggerAtMillis, pendingIntent)
     }
 
     fun cancelAlarm(context: Context, scheduleId: Long) {
@@ -153,6 +164,9 @@ object FocusScheduleScheduler {
         nowMillis: Long = System.currentTimeMillis(),
         timeZone: TimeZone = TimeZone.getDefault(),
     ): Long? {
+        if (schedule.isOneTime) {
+            return schedule.oneTimeStartMillis.takeIf { it > nowMillis }
+        }
         val activeDays = schedule.activeDays
         if (activeDays.isEmpty()) return null
 
@@ -172,11 +186,40 @@ object FocusScheduleScheduler {
                 set(Calendar.MILLISECOND, 0)
             }
             val dayIndex = FocusWindowEngine.calendarDayToMaskIndex(probe.get(Calendar.DAY_OF_WEEK))
-            if (dayIndex in activeDays && probe.timeInMillis > nowMillis + 1_000L) {
+            if (dayIndex in activeDays && probe.timeInMillis > nowMillis) {
                 return probe.timeInMillis
             }
         }
         return null
+    }
+
+    /**
+     * Schedules a schedule/prayer start alarm using [AlarmManager.setAlarmClock] when exact alarms
+     * are allowed so the alarm fires at the exact scheduled second even in Doze and carries a
+     * background foreground-service start exemption on Android 12–16.
+     */
+    private fun scheduleStartAlarm(
+        context: Context,
+        alarmManager: AlarmManager,
+        triggerAtMillis: Long,
+        pendingIntent: PendingIntent,
+    ) {
+        runCatching {
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            if (canExact) {
+                val showIntent = buildShowAlarmPendingIntent(context)
+                alarmManager.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
+                    pendingIntent,
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent,
+                )
+            }
+        }
     }
 
     private fun scheduleExactOrInexact(
@@ -200,6 +243,18 @@ object FocusScheduleScheduler {
                 )
             }
         }
+    }
+
+    private fun buildShowAlarmPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            SHOW_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun buildPendingIntent(context: Context, schedule: FocusScheduleEntity): PendingIntent {
@@ -247,4 +302,5 @@ object FocusScheduleScheduler {
     private fun prayerRequestCodeFor(prayer: PrayerName): Int = 50_000 + prayer.ordinal
 
     private const val WINDOW_END_REQUEST_CODE = 59_999
+    private const val SHOW_ALARM_REQUEST_CODE = 59_998
 }

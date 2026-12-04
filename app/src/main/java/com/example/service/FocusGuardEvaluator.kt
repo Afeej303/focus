@@ -9,10 +9,8 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Process
-import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.inputmethod.InputMethodManager
@@ -390,34 +388,21 @@ object FocusGuardEvaluator {
     }
 
     /**
-     * Resolves allowed external app packages using [PackageManager.resolveActivity] (default
-     * handler or system apps only) plus any valid user-added [customAllowedApps]. Logs the
-     * resolved package set at debug level.
+     * Resolves allowed external app packages (core dialer/emergency handlers plus any valid
+     * user-added [customAllowedApps]). Built-in default app presets are no longer used.
      */
     @Suppress("DEPRECATION")
     fun resolveAllowedExternalPackages(
         context: Context,
-        permittedRules: List<AllowedAppRuleEntity>,
+        permittedRules: List<AllowedAppRuleEntity> = emptyList(),
         customAllowedApps: List<CustomAllowedAppEntity> = emptyList(),
     ): Set<String> {
-        val pm = context.packageManager
         val ownPackage = context.packageName
         val resolvedPackages = linkedSetOf<String>()
         val resolvedSettings = resolveDateSettingsPackages(context)
 
         // Always resolve default dialer and emergency dialer handlers if present
         resolvedPackages.addAll(resolveDialerAndEmergencyPackages(context))
-
-        // Resolve each user-permitted built-in rule via resolveActivity (default handler or system app only)
-        permittedRules
-            .filter { it.isPermitted }
-            .forEach { rule ->
-                intentsForRuleKey(rule.iconKey).forEach { intent ->
-                    resolveDefaultOrSystemPackage(pm, intent, ownPackage)?.let { pkg ->
-                        resolvedPackages.add(pkg)
-                    }
-                }
-            }
 
         val finalPackages = mergeCustomAllowedPackages(
             basePackages = resolvedPackages,
@@ -594,25 +579,4 @@ object FocusGuardEvaluator {
         return latestPackage
     }
 
-    private fun intentsForRuleKey(iconKey: String): List<Intent> = when (iconKey) {
-        "calendar" -> listOf(
-            Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR),
-            Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time/")),
-        )
-        "phone" -> listOf(
-            Intent(Intent.ACTION_DIAL),
-        )
-        "messages" -> listOf(
-            Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING),
-            Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")),
-        )
-        "maps" -> listOf(
-            Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MAPS),
-            Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0")),
-        )
-        "camera" -> listOf(
-            Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
-        )
-        else -> emptyList()
-    }
 }

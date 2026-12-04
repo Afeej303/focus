@@ -20,8 +20,8 @@
     <string name="overlay_resume">Resume</string>
     <string name="overlay_add_five_min">+5m</string>
     <string name="overlay_reset">Reset</string>
-    <string name="overlay_no_permitted_apps">No apps permitted. Enable apps in Rules.</string>
-    <string name="overlay_open_rules">Manage Rules</string>
+    <string name="overlay_no_permitted_apps">No apps allowed during focus. Add apps in the Apps tab.</string>
+    <string name="overlay_open_rules">Manage Apps</string>
 
     <!-- In-app quick drawers for allowed apps -->
     <string name="notes_sheet_title">Focus Scratchpad</string>
@@ -270,6 +270,22 @@
     <string name="settings_prayer_summary_desc">%1$s · %2$s</string>
     <string name="settings_configure_cta">Configure</string>
     <string name="settings_preferences_section">Focus preferences</string>
+
+    <!-- Exact Alarms, One-Time Schedules, Custom Duration & Apps UX -->
+    <string name="rules_exact_alarm_title">Alarms &amp; reminders</string>
+    <string name="rules_exact_alarm_granted">Schedules open the focus overlay automatically on time</string>
+    <string name="rules_exact_alarm_needed">Allow exact alarms so schedules open the overlay automatically at start time</string>
+    <string name="schedule_once_label">Once (no repeat)</string>
+    <string name="modal_repeat_clear_once">Clear (Once)</string>
+    <string name="modal_duration_range_hint">1–1440 min</string>
+    <string name="modal_minutes_unit">min</string>
+    <string name="focus_custom_duration_chip">Custom</string>
+    <string name="focus_custom_duration_selected">%1$dm · Custom</string>
+    <string name="focus_custom_duration_title">Custom timer</string>
+    <string name="focus_custom_duration_subtitle">Set any focus session length (1–1440 min)</string>
+    <string name="focus_custom_duration_confirm">Set duration</string>
+    <string name="apps_tab_manage_rules_cta">Manage app rules</string>
+    <string name="focus_allowlist_empty_text">No custom apps added yet. Tap Add app to allow an installed app during focus.</string>
 </resources>
 
 

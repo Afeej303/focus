@@ -60,7 +60,10 @@ class ExampleRobolectricTest {
             assertEquals("Morning Deep Work", schedules[0].label)
 
             val permitted = repo.permittedAppRules.first()
-            assertEquals(4, permitted.size)
+            assertTrue(permitted.isEmpty())
+            assertTrue(repo.customAllowedApps.first().isEmpty())
+            repo.addCustomAllowedApp("com.example.reader", "Reader", addedAtMillis = 1_000L)
+            assertEquals(1, repo.customAllowedApps.first().size)
 
             repo.saveSchedule(
                 label = "Late Night Review",

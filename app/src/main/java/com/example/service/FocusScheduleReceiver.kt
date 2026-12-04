@@ -34,7 +34,8 @@ class FocusScheduleReceiver : BroadcastReceiver() {
                     Intent.ACTION_BOOT_COMPLETED,
                     Intent.ACTION_TIME_CHANGED,
                     Intent.ACTION_TIMEZONE_CHANGED,
-                    Intent.ACTION_DATE_CHANGED -> {
+                    Intent.ACTION_DATE_CHANGED,
+                    ACTION_SCHEDULE_EXACT_ALARM_STATE_CHANGED -> {
                         FocusScheduleScheduler.syncAllSchedules(appContext, schedules, pinnedTimeZone)
                         FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettings, pinnedTimeZone)
                         // Statelessly evaluate all active windows (with tamper/reboot handling)
@@ -70,5 +71,10 @@ class FocusScheduleReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+
+    companion object {
+        private const val ACTION_SCHEDULE_EXACT_ALARM_STATE_CHANGED =
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
     }
 }

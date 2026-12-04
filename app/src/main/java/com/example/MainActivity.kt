@@ -69,6 +69,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        FocusSessionController.syncEnforcementFromClock(applicationContext)
+    }
 }
 
 @Composable
@@ -138,6 +143,10 @@ fun VesperFocusApp(
 
     val openAutoTimeDateSettings: () -> Unit = {
         openDateTimeSettings(context)
+    }
+
+    val openExactAlarmPermissionSettings: () -> Unit = {
+        openExactAlarmSettings(context)
     }
 
     // Refresh overlay & anti-bypass guard permissions and restore full-screen lock whenever returning
@@ -286,6 +295,7 @@ fun VesperFocusApp(
                         }
                     },
                     onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
+                    onRequestExactAlarmPermission = openExactAlarmPermissionSettings,
                     prayerCallbacks = prayerCallbacks,
                 )
             }
@@ -319,6 +329,7 @@ fun VesperFocusApp(
                     onRequestAccessibilityGuard = openAccessibilityGuardSettings,
                     onRequestUsageAccess = openUsageAccessGuardSettings,
                     onRequestAutoTimeSettings = openAutoTimeDateSettings,
+                    onRequestExactAlarmPermission = openExactAlarmPermissionSettings,
                     onActivatePasswordTimeLock = viewModel::activatePasswordTimeLock,
                     onActivateNoEarlyUnlockTimeLock = viewModel::activateNoEarlyUnlockTimeLock,
                     onExtendTimeLock = viewModel::extendTimeLock,
@@ -373,4 +384,25 @@ private fun openDateTimeSettings(context: Context) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
+}
+
+private fun openExactAlarmSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val specificIntent = Intent(
+            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+            Uri.parse("package:${context.packageName}"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(specificIntent)
+            true
+        }.getOrDefault(false)
+        if (launched) return
+    }
+    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(fallback) }
 }

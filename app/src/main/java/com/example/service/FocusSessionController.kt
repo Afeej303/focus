@@ -128,6 +128,9 @@ object FocusSessionController {
     private val _autoTimeEnabled = MutableStateFlow(true)
     val autoTimeEnabled: StateFlow<Boolean> = _autoTimeEnabled.asStateFlow()
 
+    private val _exactAlarmPermissionGranted = MutableStateFlow(true)
+    val exactAlarmPermissionGranted: StateFlow<Boolean> = _exactAlarmPermissionGranted.asStateFlow()
+
     private val _isScreenInteractive = MutableStateFlow(true)
     val isScreenInteractive: StateFlow<Boolean> = _isScreenInteractive.asStateFlow()
 
@@ -218,6 +221,7 @@ object FocusSessionController {
     private var uiRefreshJob: Job? = null
     private var usageGuardJob: Job? = null
     private var dailyLimitCheckJob: Job? = null
+    private var nextBoundaryWakeJob: Job? = null
     private var audioJob: Job? = null
 
     /**
@@ -486,9 +490,16 @@ object FocusSessionController {
                 stopUsageAccessGuard()
             }
             updateDegradedGuardNotification(appContext, show = isDegradedModeActive())
+            cancelNextBoundaryWakeJob()
 
             if (startOverlayIfActive && !FocusOverlayService.isRunning) {
-                FocusOverlayService.startOrUpdate(appContext)
+                val started = FocusOverlayService.startOrUpdate(appContext)
+                if (!started) {
+                    // Android 15+ may block background FGS starts when exact-alarm permission
+                    // isn't granted yet; launching MainActivity is exempt under
+                    // SYSTEM_ALERT_WINDOW / AccessibilityService and immediately shows the overlay.
+                    launchMainActivityToFront(appContext)
+                }
             }
             return true
         } else {
@@ -499,6 +510,8 @@ object FocusSessionController {
                 FocusScheduleScheduler.cancelWindowEndAlarm(appContext)
                 scheduledWindowEndMillis = 0L
             }
+
+            disableExpiredOneTimeSchedulesAsync(appContext, evaluation.clock.effectiveNowMillis)
 
             val prefs = preferencesSnapshot
             _timerState.update { current ->
@@ -523,6 +536,7 @@ object FocusSessionController {
                 }
             }
             FocusOverlayService.stop(appContext)
+            scheduleNextBoundaryWakeJob(appContext)
             syncDegradedModeState(appContext)
             return false
         }
@@ -547,9 +561,7 @@ object FocusSessionController {
     fun refreshGuardPermissions(context: Context) {
         val appContext = context.applicationContext
         refreshGuardPermissionsOnly(appContext)
-        if (_overlayPermissionGranted.value && isFocusActiveNow(appContext) && !FocusOverlayService.isRunning) {
-            FocusOverlayService.startOrUpdate(appContext)
-        }
+        syncEnforcementFromClock(appContext)
         syncDegradedModeState(appContext)
     }
 
@@ -558,6 +570,7 @@ object FocusSessionController {
         _accessibilityGuardEnabled.value = FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
         _usageAccessGranted.value = FocusGuardEvaluator.isUsageAccessGranted(appContext)
         _autoTimeEnabled.value = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
+        _exactAlarmPermissionGranted.value = FocusScheduleScheduler.canScheduleExactAlarms(appContext)
         dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
         resolvedSettingsPackagesCache = FocusGuardEvaluator.resolveDateSettingsPackages(appContext)
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
@@ -567,10 +580,9 @@ object FocusSessionController {
         val appContext = context.applicationContext
         scope.launch(Dispatchers.IO) {
             val repo = repository(appContext)
-            val permittedRules = repo.permittedAppRules.first()
             val customAllowed = repo.customAllowedApps.first()
             val prefs = repo.preferences.first()
-            permittedAppRulesSnapshot = permittedRules
+            permittedAppRulesSnapshot = emptyList()
             customAllowedAppsSnapshot = customAllowed
             preferencesSnapshot = prefs
             appBlockingEnabledCache = prefs.appBlockingEnabled
@@ -578,7 +590,6 @@ object FocusSessionController {
             resolvedSettingsPackagesCache = FocusGuardEvaluator.resolveDateSettingsPackages(appContext)
             allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(
                 context = appContext,
-                permittedRules = permittedRules,
                 customAllowedApps = customAllowed,
             )
             activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
@@ -621,6 +632,9 @@ object FocusSessionController {
         _autoTimeEnabled.value = autoTimeOn
 
         val evaluation = evaluateFocusWindowNow(appContext)
+        if (evaluation.isActive && !FocusOverlayService.isRunning) {
+            syncEnforcementFromClock(appContext)
+        }
         val effectiveNow = evaluation.clock.effectiveNowMillis
         val nowElapsed = SystemClock.elapsedRealtime()
         val pinnedTz = getPinnedTimeZone(appContext)
@@ -1162,6 +1176,81 @@ object FocusSessionController {
     private fun stopUiRefreshLoop() {
         uiRefreshJob?.cancel()
         uiRefreshJob = null
+    }
+
+    /**
+     * Schedules ONE single-shot wake coroutine for the earliest upcoming scheduled/prayer focus
+     * window within the next 24 hours so that while the process is alive (e.g., Accessibility
+     * service bound), the overlay opens at the exact scheduled second even if the user has not
+     * yet granted exact alarms. Never polls.
+     */
+    private fun scheduleNextBoundaryWakeJob(appContext: Context) {
+        if (!snapshotsHydrated) return
+        val evaluation = evaluateFocusWindowNow(appContext)
+        if (evaluation.isActive) {
+            cancelNextBoundaryWakeJob()
+            return
+        }
+        val effectiveNow = evaluation.clock.effectiveNowMillis
+        val pinnedTz = getPinnedTimeZone(appContext)
+        val upcoming = FocusWindowEngine.computeNextUpcomingWindow(
+            nowMillis = effectiveNow,
+            schedules = schedulesSnapshot,
+            autoStartSchedules = preferencesSnapshot.autoStartSchedules,
+            prayerSettings = prayerSettingsSnapshot,
+            timeZone = pinnedTz,
+        )
+        if (upcoming == null) {
+            cancelNextBoundaryWakeJob()
+            return
+        }
+        val delayMs = (upcoming.startTimeMillis - effectiveNow).coerceAtLeast(250L)
+        if (delayMs > 24L * 60L * 60L * 1_000L) {
+            cancelNextBoundaryWakeJob()
+            return
+        }
+        synchronized(stateLock) {
+            nextBoundaryWakeJob?.cancel()
+            nextBoundaryWakeJob = scope.launch {
+                delay(delayMs + 150L)
+                if (!isActive) return@launch
+                boundaryCache.invalidate()
+                syncEnforcementFromClock(appContext)
+            }
+        }
+    }
+
+    private fun cancelNextBoundaryWakeJob() {
+        synchronized(stateLock) {
+            nextBoundaryWakeJob?.cancel()
+            nextBoundaryWakeJob = null
+        }
+    }
+
+    private fun disableExpiredOneTimeSchedulesAsync(
+        appContext: Context,
+        effectiveNowMillis: Long,
+    ) {
+        if (!snapshotsHydrated) return
+        val expired = schedulesSnapshot.filter { schedule ->
+            if (!schedule.isEnabled || !schedule.isOneTime || schedule.oneTimeStartMillis <= 0L) {
+                false
+            } else {
+                val endMillis = schedule.oneTimeStartMillis +
+                    schedule.durationMinutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES) * 60_000L
+                effectiveNowMillis >= endMillis
+            }
+        }
+        if (expired.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val repo = repository(appContext)
+            expired.forEach { schedule ->
+                runCatching {
+                    FocusScheduleScheduler.cancelAlarm(appContext, schedule.id)
+                    repo.disableSchedule(schedule)
+                }
+            }
+        }
     }
 
     private fun isDegradedModeActive(): Boolean {
@@ -1727,7 +1816,6 @@ object FocusSessionController {
         val diskManual = repo.manualWindow.first()
         val schedules = repo.schedules.first()
         val prayerSettings = repo.prayerSettings.first()
-        val permittedRules = repo.permittedAppRules.first()
         val customAllowed = repo.customAllowedApps.first()
         val packageRules = repo.packageRules.first()
 
@@ -1751,14 +1839,13 @@ object FocusSessionController {
         manualWindowSnapshot = mergedManual
         schedulesSnapshot = schedules
         prayerSettingsSnapshot = prayerSettings
-        permittedAppRulesSnapshot = permittedRules
+        permittedAppRulesSnapshot = emptyList()
         customAllowedAppsSnapshot = customAllowed
         appBlockingEnabledCache = prefs.appBlockingEnabled
         dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
         resolvedSettingsPackagesCache = FocusGuardEvaluator.resolveDateSettingsPackages(appContext)
         allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(
             context = appContext,
-            permittedRules = permittedRules,
             customAllowedApps = customAllowed,
         )
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
@@ -1800,6 +1887,7 @@ object FocusSessionController {
             repo.schedules.collect { schedules ->
                 schedulesSnapshot = schedules
                 boundaryCache.invalidate()
+                scheduleNextBoundaryWakeJob(appContext)
             }
         }
         scope.launch(Dispatchers.IO) {
@@ -1809,6 +1897,7 @@ object FocusSessionController {
                 preferencesSnapshot = prefs.copy(pinnedTimeZoneId = resolvedTz)
                 appBlockingEnabledCache = prefs.appBlockingEnabled
                 boundaryCache.invalidate()
+                scheduleNextBoundaryWakeJob(appContext)
                 syncDegradedModeState(appContext)
             }
         }
@@ -1816,16 +1905,7 @@ object FocusSessionController {
             repo.prayerSettings.collect { settings ->
                 prayerSettingsSnapshot = settings
                 boundaryCache.invalidate()
-            }
-        }
-        scope.launch(Dispatchers.IO) {
-            repo.permittedAppRules.collect { rules ->
-                permittedAppRulesSnapshot = rules
-                allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(
-                    context = appContext,
-                    permittedRules = rules,
-                    customAllowedApps = customAllowedAppsSnapshot,
-                )
+                scheduleNextBoundaryWakeJob(appContext)
             }
         }
         scope.launch(Dispatchers.IO) {
@@ -1833,7 +1913,6 @@ object FocusSessionController {
                 customAllowedAppsSnapshot = customApps
                 allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(
                     context = appContext,
-                    permittedRules = permittedAppRulesSnapshot,
                     customAllowedApps = customApps,
                 )
             }

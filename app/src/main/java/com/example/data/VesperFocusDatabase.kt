@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AppRule::class,
         CustomAllowedAppEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 @TypeConverters(AppRuleConverters::class)
@@ -75,6 +75,14 @@ abstract class VesperFocusDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `focus_schedules` ADD COLUMN `oneTimeStartMillis` INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         fun getInstance(context: Context): VesperFocusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -82,7 +90,7 @@ abstract class VesperFocusDatabase : RoomDatabase() {
                     VesperFocusDatabase::class.java,
                     "vesper_focus.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

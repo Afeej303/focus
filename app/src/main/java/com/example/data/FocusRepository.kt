@@ -39,14 +39,24 @@ class FocusRepository(
             if (dao.getScheduleCount() == 0) {
                 dao.insertSchedules(defaultSchedules())
             }
-            if (dao.getAppRuleCount() == 0) {
-                dao.insertAppRules(defaultAppRules())
-            }
         }
     }
 
-    suspend fun toggleSchedule(schedule: FocusScheduleEntity) {
-        dao.updateSchedule(schedule.copy(isEnabled = !schedule.isEnabled))
+    suspend fun toggleSchedule(
+        schedule: FocusScheduleEntity,
+        nextOneTimeStartMillis: Long = schedule.oneTimeStartMillis,
+    ) {
+        dao.updateSchedule(
+            schedule.copy(
+                isEnabled = !schedule.isEnabled,
+                oneTimeStartMillis = nextOneTimeStartMillis,
+            ),
+        )
+    }
+
+    suspend fun disableSchedule(schedule: FocusScheduleEntity) {
+        if (!schedule.isEnabled) return
+        dao.updateSchedule(schedule.copy(isEnabled = false))
     }
 
     suspend fun saveSchedule(
@@ -57,9 +67,16 @@ class FocusRepository(
         durationMinutes: Int,
         daysMask: String,
         isEnabled: Boolean = true,
+        oneTimeStartMillis: Long = 0L,
     ) {
         val cleanLabel = label.trim().ifEmpty { "Focus Session" }
-        val cleanDays = daysMask.ifBlank { "0,1,2,3,4" }
+        val cleanDays = daysMask
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 0..6 }
+            .distinct()
+            .sorted()
+            .joinToString(",")
         dao.insertSchedule(
             FocusScheduleEntity(
                 id = id,
@@ -69,7 +86,8 @@ class FocusRepository(
                 durationMinutes = durationMinutes.coerceIn(1, 1440),
                 daysMask = cleanDays,
                 isEnabled = isEnabled,
-            )
+                oneTimeStartMillis = if (cleanDays.isEmpty()) oneTimeStartMillis else 0L,
+            ),
         )
     }
 

@@ -66,6 +66,7 @@ fun SettingsScreen(
     onRequestAccessibilityGuard: () -> Unit = {},
     onRequestUsageAccess: () -> Unit = {},
     onRequestAutoTimeSettings: () -> Unit = {},
+    onRequestExactAlarmPermission: () -> Unit = {},
     onActivatePasswordTimeLock: (Int, String) -> Unit = { _, _ -> },
     onActivateNoEarlyUnlockTimeLock: (Int) -> Unit = {},
     onExtendTimeLock: (Int) -> Unit = {},
@@ -175,6 +176,18 @@ fun SettingsScreen(
                         onActionClick = onRequestUsageAccess,
                         cardTag = "rules_usage_access_card",
                         buttonTag = "enable_usage_access_button",
+                    )
+                    SettingsPermissionRow(
+                        title = stringResource(R.string.rules_exact_alarm_title),
+                        subtitle = stringResource(
+                            if (uiState.hasExactAlarmPermission) R.string.rules_exact_alarm_granted
+                            else R.string.rules_exact_alarm_needed,
+                        ),
+                        isGranted = uiState.hasExactAlarmPermission,
+                        ctaLabel = stringResource(R.string.rules_guard_enable_cta),
+                        onActionClick = onRequestExactAlarmPermission,
+                        cardTag = "rules_exact_alarm_card",
+                        buttonTag = "enable_exact_alarm_button",
                     )
                     SettingsPermissionRow(
                         title = stringResource(R.string.rules_auto_time_title),

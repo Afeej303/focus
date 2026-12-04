@@ -10,9 +10,10 @@ data class FocusScheduleEntity(
     val hour24: Int,
     val minute: Int,
     val durationMinutes: Int,
-    val daysMask: String, // Comma-separated day indices 0 (Mon) .. 6 (Sun)
+    val daysMask: String, // Comma-separated day indices 0 (Mon) .. 6 (Sun); blank = one-time (no repeat)
     val isEnabled: Boolean,
     val createdAt: Long = System.currentTimeMillis(),
+    val oneTimeStartMillis: Long = 0L,
 ) {
     val activeDays: Set<Int>
         get() = daysMask
@@ -20,6 +21,9 @@ data class FocusScheduleEntity(
             .mapNotNull { it.trim().toIntOrNull() }
             .filter { it in 0..6 }
             .toSet()
+
+    val isOneTime: Boolean
+        get() = activeDays.isEmpty()
 
     val isEveryDay: Boolean
         get() = activeDays.size == 7

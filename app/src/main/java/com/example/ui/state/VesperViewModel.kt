@@ -99,6 +99,7 @@ data class VesperUiState(
     val hasAccessibilityGuard: Boolean = false,
     val hasUsageAccessPermission: Boolean = false,
     val hasAutoTimeEnabled: Boolean = true,
+    val hasExactAlarmPermission: Boolean = true,
     val isLoaded: Boolean = false,
 ) {
     val isGuardArmed: Boolean
@@ -172,6 +173,8 @@ class VesperViewModel(
         state.copy(hasUsageAccessPermission = granted)
     }.combine(FocusSessionController.autoTimeEnabled) { state, autoTime ->
         state.copy(hasAutoTimeEnabled = autoTime)
+    }.combine(FocusSessionController.exactAlarmPermissionGranted) { state, exactAlarm ->
+        state.copy(hasExactAlarmPermission = exactAlarm)
     }.combine(repository.prayerSettings) { state, prayerSettings ->
         val pinnedTz = FocusWindowEngine.resolvePinnedTimeZone(
             state.preferences.pinnedTimeZoneId.ifBlank {
@@ -476,7 +479,19 @@ class VesperViewModel(
         viewModelScope.launch {
             val isLoosening = schedule.isEnabled // disabling an enabled schedule
             if (checkBlockedByTimeLock(isLoosening)) return@launch
-            repository.toggleSchedule(schedule)
+            val nextOneTimeStart = if (!schedule.isEnabled && schedule.isOneTime) {
+                val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+                val pinnedTz = FocusSessionController.getPinnedTimeZone(appContext)
+                FocusWindowEngine.computeNextOneTimeStartMillis(
+                    hour24 = schedule.hour24,
+                    minute = schedule.minute,
+                    nowMillis = effectiveNow,
+                    timeZone = pinnedTz,
+                )
+            } else {
+                schedule.oneTimeStartMillis
+            }
+            repository.toggleSchedule(schedule, nextOneTimeStartMillis = nextOneTimeStart)
             syncScheduleAlarms()
         }
     }
@@ -491,19 +506,49 @@ class VesperViewModel(
         isEnabled: Boolean = true,
     ) {
         viewModelScope.launch {
-            if (id > 0L) {
-                val existing = repository.schedules.first().firstOrNull { it.id == id }
-                if (existing != null) {
-                    val isLoosening = TimeLockEngine.isScheduleEditLoosening(
-                        existing = existing,
-                        nextHour24 = hour24,
-                        nextMinute = minute,
-                        nextDurationMinutes = durationMinutes,
-                        nextDaysMask = daysMask,
-                        nextIsEnabled = isEnabled,
-                    )
-                    if (checkBlockedByTimeLock(isLoosening)) return@launch
+            val existing = if (id > 0L) {
+                repository.schedules.first().firstOrNull { it.id == id }
+            } else {
+                null
+            }
+            if (existing != null) {
+                val isLoosening = TimeLockEngine.isScheduleEditLoosening(
+                    existing = existing,
+                    nextHour24 = hour24,
+                    nextMinute = minute,
+                    nextDurationMinutes = durationMinutes,
+                    nextDaysMask = daysMask,
+                    nextIsEnabled = isEnabled,
+                )
+                if (checkBlockedByTimeLock(isLoosening)) return@launch
+            }
+            val cleanDaysMask = daysMask.trim()
+            val oneTimeStartMillis = if (cleanDaysMask.isEmpty()) {
+                val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+                val pinnedTz = FocusSessionController.getPinnedTimeZone(appContext)
+                val existingEndMillis = if (existing != null && existing.oneTimeStartMillis > 0L) {
+                    existing.oneTimeStartMillis +
+                        durationMinutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES) * 60_000L
+                } else {
+                    0L
                 }
+                if (existing != null &&
+                    existing.isOneTime &&
+                    existing.hour24 == hour24 &&
+                    existing.minute == minute &&
+                    existingEndMillis > effectiveNow
+                ) {
+                    existing.oneTimeStartMillis
+                } else {
+                    FocusWindowEngine.computeNextOneTimeStartMillis(
+                        hour24 = hour24,
+                        minute = minute,
+                        nowMillis = effectiveNow,
+                        timeZone = pinnedTz,
+                    )
+                }
+            } else {
+                0L
             }
             repository.saveSchedule(
                 id = id,
@@ -511,8 +556,9 @@ class VesperViewModel(
                 hour24 = hour24,
                 minute = minute,
                 durationMinutes = durationMinutes,
-                daysMask = daysMask,
+                daysMask = cleanDaysMask,
                 isEnabled = isEnabled,
+                oneTimeStartMillis = oneTimeStartMillis,
             )
             syncScheduleAlarms()
         }
