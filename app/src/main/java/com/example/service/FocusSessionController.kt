@@ -9,11 +9,15 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
 import com.example.MainActivity
 import com.example.data.AllowedAppRuleEntity
+import com.example.data.FocusPreferences
 import com.example.data.FocusPreferencesStore
 import com.example.data.FocusRepository
+import com.example.data.FocusScheduleEntity
 import com.example.data.VesperFocusDatabase
+import com.example.prayer.PrayerSettings
 import com.example.ui.state.ActiveTimerState
 import com.example.ui.state.AmbientTrack
 import kotlinx.coroutines.CoroutineScope
@@ -28,20 +32,29 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.text.SimpleDateFormat
-import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Process-wide singleton that coordinates the active focus timer, lockdown state,
- * ambient audio playback, and the system-wide FocusOverlayService across Activities,
- * Services, and scheduled BroadcastReceivers.
+ * Process-wide focus enforcement coordinator backed by stateless wall-clock window
+ * evaluation ([FocusWindowEngine]). Nothing relies on an in-memory `isActive` flag or
+ * a decrementing coroutine ticker: every accessibility event, alarm, boot event, and
+ * cold process start checks [isFocusActiveNow] against persisted manual windows,
+ * enabled schedules, and Islamic prayer windows with monotonic clock-tamper detection.
  */
 object FocusSessionController {
 
+    private const val TAG = "FocusSessionController"
+    private const val USAGE_POLL_INTERVAL_MS = 600L
+    private const val UI_REFRESH_INTERVAL_MS = 1_000L
+    private const val ENFORCE_COOLDOWN_MS = 350L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val hydrationLock = Any()
 
     private val _timerState = MutableStateFlow(ActiveTimerState())
     val timerState: StateFlow<ActiveTimerState> = _timerState.asStateFlow()
@@ -63,6 +76,24 @@ object FocusSessionController {
     val allowedAppPassThrough: StateFlow<String?> = _allowedAppPassThrough.asStateFlow()
 
     @Volatile
+    private var snapshotsHydrated: Boolean = false
+
+    @Volatile
+    private var observersStarted: Boolean = false
+
+    @Volatile
+    private var manualWindowSnapshot: PersistedManualWindow = PersistedManualWindow()
+
+    @Volatile
+    private var schedulesSnapshot: List<FocusScheduleEntity> = emptyList()
+
+    @Volatile
+    private var preferencesSnapshot: FocusPreferences = FocusPreferences()
+
+    @Volatile
+    private var prayerSettingsSnapshot: PrayerSettings = PrayerSettings()
+
+    @Volatile
     private var antiBypassGuardEnabledCache: Boolean = true
 
     @Volatile
@@ -74,25 +105,170 @@ object FocusSessionController {
     @Volatile
     private var lastEnforceElapsedMs: Long = 0L
 
-    private var tickerJob: Job? = null
+    private var uiRefreshJob: Job? = null
     private var usageGuardJob: Job? = null
     private var audioJob: Job? = null
-    private var initialized = false
+
+    /**
+     * Called on cold process start ([com.example.VesperFocusApplication.onCreate]) and when
+     * services bind. Hydrates persisted state, syncs schedule/prayer alarms, and immediately
+     * restarts [FocusOverlayService] if a focus window is currently active.
+     */
+    fun onProcessStart(context: Context) {
+        val appContext = context.applicationContext
+        refreshGuardPermissionsOnly(appContext)
+        ensureSnapshotsHydrated(appContext)
+        scope.launch(Dispatchers.IO) {
+            FocusScheduleScheduler.syncAllSchedules(appContext, schedulesSnapshot)
+            FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettingsSnapshot)
+        }
+        syncEnforcementFromClock(appContext)
+    }
 
     fun initialize(context: Context) {
-        val appContext = context.applicationContext
-        refreshGuardPermissions(appContext)
-        if (initialized) return
-        initialized = true
+        onProcessStart(context)
+    }
 
-        scope.launch {
-            val repo = repository(appContext)
-            repo.ensureSeeded()
-            val prefs = repo.preferences.first()
+    /**
+     * Called from [FocusScheduleReceiver] on BOOT_COMPLETED, TIME_SET, TIMEZONE_CHANGED,
+     * DATE_CHANGED, or any schedule/prayer/window-end alarm. Reloads persisted state from
+     * disk, evaluates [isFocusActiveNow], and restarts [FocusOverlayService] immediately if
+     * a window is active.
+     */
+    suspend fun onBootOrAlarmEvent(context: Context) {
+        val appContext = context.applicationContext
+        reloadSnapshotsFromDisk(appContext)
+        ensureObserversStarted(appContext)
+        refreshGuardPermissionsOnly(appContext)
+        syncEnforcementFromClock(appContext)
+    }
+
+    /**
+     * Single stateless source of truth: checks the current wall + monotonic clock against
+     * all enabled schedules, prayer windows, and the persisted manual session.
+     */
+    fun isFocusActiveNow(context: Context): Boolean {
+        return evaluateFocusWindowNow(context).isActive
+    }
+
+    /**
+     * Evaluates the currently active window (if any) directly from persisted state and
+     * system clocks, maintaining the monotonic clock-tamper anchor across boots and
+     * clearing expired manual windows automatically.
+     */
+    fun evaluateFocusWindowNow(context: Context): FocusWindowEvaluation {
+        val appContext = context.applicationContext
+        ensureSnapshotsHydrated(appContext)
+
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = readBootCount(appContext)
+        val currentManual = manualWindowSnapshot
+
+        val evaluation = FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = nowWall,
+            nowElapsedMillis = nowElapsed,
+            manualWindow = currentManual,
+            schedules = schedulesSnapshot,
+            autoStartSchedules = preferencesSnapshot.autoStartSchedules,
+            prayerSettings = prayerSettingsSnapshot,
+            currentBootCount = bootCount,
+        )
+
+        if (evaluation.activeWindow != null) {
+            if (evaluation.clock.tampered) {
+                Log.w(
+                    TAG,
+                    "Clock tampering detected during active window '${evaluation.activeWindow.title}'; " +
+                        "enforcing original end using monotonic clock.",
+                )
+            }
+            // Establish or re-anchor monotonic clock pair after boot or when entering a schedule/prayer window
+            if (!currentManual.hasClockAnchor || evaluation.clock.rebooted) {
+                val anchored = currentManual.copy(
+                    clockAnchorWallMillis = nowWall,
+                    clockAnchorElapsedMillis = nowElapsed,
+                    clockAnchorBootCount = bootCount,
+                )
+                persistManualWindowAsync(appContext, anchored)
+            }
+        } else {
+            // Window is no longer active; clear any stale manual bounds or clock anchor
+            val hasExpiredManual = currentManual.hasActiveManualBounds && !currentManual.isPaused
+            val hasStaleAnchor = currentManual.hasClockAnchor
+            if (hasExpiredManual || hasStaleAnchor) {
+                val cleared = PersistedManualWindow(
+                    title = currentManual.title,
+                    dismissedUntilMillis = if (currentManual.dismissedUntilMillis > nowWall) {
+                        currentManual.dismissedUntilMillis
+                    } else {
+                        0L
+                    },
+                )
+                persistManualWindowAsync(appContext, cleared)
+            }
+        }
+
+        return evaluation
+    }
+
+    /**
+     * Evaluates [evaluateFocusWindowNow] and aligns UI timer state (computed from end timestamp),
+     * [FocusOverlayService], usage guard, and window-end alarm with the stateless truth.
+     */
+    fun syncEnforcementFromClock(
+        context: Context,
+        startOverlayIfActive: Boolean = true,
+    ): Boolean {
+        val appContext = context.applicationContext
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val activeWindow = evaluation.activeWindow
+
+        if (activeWindow != null) {
+            val remainingSeconds = FocusWindowEngine.remainingSecondsFor(
+                window = activeWindow,
+                effectiveNowMillis = evaluation.clock.effectiveNowMillis,
+            )
+            val totalSeconds = ((activeWindow.durationMillis + 999L) / 1_000L)
+                .toInt()
+                .coerceAtLeast(remainingSeconds.coerceAtLeast(60))
+            val untilLabel = formatUntilLabel(activeWindow.endTimeMillis)
+
+            _timerState.value = ActiveTimerState(
+                sessionTitle = activeWindow.title,
+                remainingSeconds = remainingSeconds,
+                maxSeconds = totalSeconds,
+                isPaused = activeWindow.isPaused,
+                isActive = true,
+                untilLabel = untilLabel,
+            )
+
+            FocusScheduleScheduler.scheduleWindowEndAlarm(appContext, activeWindow.endTimeMillis)
+            ensureUiRefreshLoopRunning(appContext)
+            ensureUsageAccessGuardRunning(appContext)
+            if (startOverlayIfActive && !FocusOverlayService.isRunning) {
+                FocusOverlayService.startOrUpdate(appContext)
+            }
+            return true
+        } else {
+            stopUiRefreshLoop()
+            stopUsageAccessGuard()
+            _allowedAppPassThrough.value = null
+            stopAmbientAudio()
+            FocusScheduleScheduler.cancelWindowEndAlarm(appContext)
+
+            val prefs = preferencesSnapshot
             _timerState.update { current ->
                 if (current.isActive) {
-                    current
-                } else {
+                    ActiveTimerState(
+                        sessionTitle = prefs.activeSessionTitle,
+                        remainingSeconds = (prefs.customDurationMinutes.coerceAtLeast(1) * 60),
+                        maxSeconds = (prefs.customDurationMinutes.coerceAtLeast(1) * 60),
+                        isPaused = false,
+                        isActive = false,
+                        untilLabel = prefs.activeSessionUntilLabel,
+                    )
+                } else if (current.maxSeconds <= 0) {
                     ActiveTimerState(
                         sessionTitle = prefs.activeSessionTitle,
                         remainingSeconds = prefs.activeSessionRemainingSeconds.coerceAtLeast(60),
@@ -101,31 +277,35 @@ object FocusSessionController {
                         isActive = false,
                         untilLabel = prefs.activeSessionUntilLabel,
                     )
+                } else {
+                    current.copy(isActive = false, isPaused = false)
                 }
             }
-            val schedules = repo.schedules.first()
-            FocusScheduleScheduler.syncAllSchedules(appContext, schedules)
-            val prayerSettings = repo.prayerSettings.first()
-            FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettings)
-            antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
-            val permittedRules = repo.permittedAppRules.first()
-            allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, permittedRules)
-            activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
+            FocusOverlayService.stop(appContext)
+            return false
         }
     }
 
     fun refreshOverlayPermission(context: Context): Boolean {
-        val granted = runCatching { Settings.canDrawOverlays(context.applicationContext) }.getOrDefault(false)
+        val appContext = context.applicationContext
+        val granted = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
         _overlayPermissionGranted.value = granted
-        if (granted && _timerState.value.isActive) {
-            FocusOverlayService.startOrUpdate(context.applicationContext)
+        if (granted && isFocusActiveNow(appContext)) {
+            FocusOverlayService.startOrUpdate(appContext)
         }
         return granted
     }
 
     fun refreshGuardPermissions(context: Context) {
         val appContext = context.applicationContext
-        refreshOverlayPermission(appContext)
+        refreshGuardPermissionsOnly(appContext)
+        if (_overlayPermissionGranted.value && isFocusActiveNow(appContext)) {
+            FocusOverlayService.startOrUpdate(appContext)
+        }
+    }
+
+    private fun refreshGuardPermissionsOnly(appContext: Context) {
+        _overlayPermissionGranted.value = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
         _accessibilityGuardEnabled.value = FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
         _usageAccessGranted.value = FocusGuardEvaluator.isUsageAccessGranted(appContext)
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
@@ -137,6 +317,7 @@ object FocusSessionController {
             val repo = repository(appContext)
             val permittedRules = repo.permittedAppRules.first()
             val prefs = repo.preferences.first()
+            preferencesSnapshot = prefs
             antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
             allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, permittedRules)
             activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
@@ -147,24 +328,31 @@ object FocusSessionController {
         antiBypassGuardEnabledCache = enabled
     }
 
+    /**
+     * Stateless foreground-package check called on every accessibility event and UsageStats poll.
+     * Calls [isFocusActiveNow] directly rather than trusting in-memory timer state.
+     */
     fun shouldBlockForegroundPackage(context: Context, packageName: String?): Boolean {
+        val appContext = context.applicationContext
+        val activeNow = isFocusActiveNow(appContext)
+        if (!activeNow) return false
         return FocusGuardEvaluator.shouldBlockPackage(
             packageName = packageName,
-            ownPackageName = context.applicationContext.packageName,
+            ownPackageName = appContext.packageName,
             allowedExternalPackages = allowedExternalPackagesCache,
             activeImePackages = activeImePackagesCache,
-            isFocusActive = _timerState.value.isActive,
+            isFocusActive = true,
             guardEnabled = antiBypassGuardEnabledCache,
         )
     }
 
     fun enforceReturnToLock(context: Context) {
-        if (!_timerState.value.isActive || !antiBypassGuardEnabledCache) return
+        val appContext = context.applicationContext
+        if (!antiBypassGuardEnabledCache || !isFocusActiveNow(appContext)) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastEnforceElapsedMs < ENFORCE_COOLDOWN_MS) return
         lastEnforceElapsedMs = now
 
-        val appContext = context.applicationContext
         _allowedAppPassThrough.value = null
 
         val hasOverlay = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
@@ -190,8 +378,10 @@ object FocusSessionController {
         title: String? = null,
     ) {
         val appContext = context.applicationContext
-        val cleanMinutes = minutes.coerceIn(1, 180)
-        val totalSeconds = cleanMinutes * 60
+        ensureSnapshotsHydrated(appContext)
+
+        val cleanMinutes = minutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
+        val totalMillis = cleanMinutes * 60_000L
         val sessionName = title?.takeIf { it.isNotBlank() } ?: when (cleanMinutes) {
             15 -> "Quick Focus"
             25 -> "Classic Pomodoro"
@@ -199,27 +389,34 @@ object FocusSessionController {
             90 -> "Deep Work"
             else -> "Deep Work"
         }
-        val untilLabel = computeUntilLabel(cleanMinutes)
 
-        _timerState.value = ActiveTimerState(
-            sessionTitle = sessionName,
-            remainingSeconds = totalSeconds,
-            maxSeconds = totalSeconds,
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = readBootCount(appContext)
+        val endWall = nowWall + totalMillis
+        val untilLabel = formatUntilLabel(endWall)
+
+        val persisted = PersistedManualWindow(
+            title = sessionName,
+            startTimeMillis = nowWall,
+            endTimeMillis = endWall,
             isPaused = false,
-            isActive = true,
-            untilLabel = untilLabel,
+            pausedRemainingMillis = 0L,
+            clockAnchorWallMillis = nowWall,
+            clockAnchorElapsedMillis = nowElapsed,
+            clockAnchorBootCount = bootCount,
+            dismissedUntilMillis = 0L,
         )
+        persistManualWindowAsync(appContext, persisted)
 
         _allowedAppPassThrough.value = null
-        refreshGuardPermissions(appContext)
+        refreshGuardPermissionsOnly(appContext)
         refreshAllowedPackages(appContext)
-        startTicker(appContext)
-        startUsageAccessGuard(appContext)
-        FocusOverlayService.startOrUpdate(appContext)
+        syncEnforcementFromClock(appContext)
 
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             val repo = repository(appContext)
-            repo.setCustomDuration(cleanMinutes.coerceIn(5, 120))
+            repo.setCustomDuration(cleanMinutes)
             repo.startSession(
                 title = sessionName,
                 durationMinutes = cleanMinutes,
@@ -229,60 +426,87 @@ object FocusSessionController {
     }
 
     /**
-     * Starts a prayer focus lock, or seamlessly transitions and extends an already-active
-     * focus session without dropping the system overlay lock.
+     * Starts a prayer focus lock, or seamlessly extends an already-active window without
+     * dropping the system overlay lock.
      */
     fun startOrExtendPrayerSession(
         context: Context,
         minutes: Int,
         title: String,
     ) {
-        val current = _timerState.value
-        if (!current.isActive) {
+        val appContext = context.applicationContext
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val currentWindow = evaluation.activeWindow
+        val cleanMinutes = minutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
+
+        if (currentWindow == null) {
             startFocusSession(
-                context = context,
-                minutes = minutes,
+                context = appContext,
+                minutes = cleanMinutes,
                 title = title,
             )
             return
         }
 
-        val appContext = context.applicationContext
-        val prayerSeconds = minutes.coerceIn(1, 180) * 60
-        val nextRemaining = maxOf(current.remainingSeconds, prayerSeconds)
-        val nextMax = maxOf(current.maxSeconds, nextRemaining)
-        val nextUntil = computeUntilLabel(((nextRemaining + 59) / 60).coerceAtLeast(1))
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = readBootCount(appContext)
+        val effectiveNow = evaluation.clock.effectiveNowMillis
+        val prayerEnd = effectiveNow + cleanMinutes * 60_000L
+        val mergedStart = minOf(currentWindow.startTimeMillis, effectiveNow)
+        val mergedEnd = maxOf(currentWindow.endTimeMillis, prayerEnd)
+        val untilLabel = formatUntilLabel(mergedEnd)
 
-        _timerState.value = current.copy(
-            sessionTitle = title,
-            remainingSeconds = nextRemaining,
-            maxSeconds = nextMax,
+        val currentManual = manualWindowSnapshot
+        val anchorWall = if (currentManual.hasClockAnchor && !evaluation.clock.rebooted) {
+            currentManual.clockAnchorWallMillis
+        } else {
+            nowWall
+        }
+        val anchorElapsed = if (currentManual.hasClockAnchor && !evaluation.clock.rebooted) {
+            currentManual.clockAnchorElapsedMillis
+        } else {
+            nowElapsed
+        }
+        val anchorBoot = if (currentManual.hasClockAnchor && !evaluation.clock.rebooted) {
+            currentManual.clockAnchorBootCount
+        } else {
+            bootCount
+        }
+
+        val persisted = PersistedManualWindow(
+            title = title,
+            startTimeMillis = mergedStart,
+            endTimeMillis = mergedEnd,
             isPaused = false,
-            isActive = true,
-            untilLabel = nextUntil,
+            pausedRemainingMillis = 0L,
+            clockAnchorWallMillis = anchorWall,
+            clockAnchorElapsedMillis = anchorElapsed,
+            clockAnchorBootCount = anchorBoot,
+            dismissedUntilMillis = 0L,
         )
+        persistManualWindowAsync(appContext, persisted)
 
         _allowedAppPassThrough.value = null
-        refreshGuardPermissions(appContext)
+        refreshGuardPermissionsOnly(appContext)
         refreshAllowedPackages(appContext)
-        startTicker(appContext)
-        startUsageAccessGuard(appContext)
-        FocusOverlayService.startOrUpdate(appContext)
+        syncEnforcementFromClock(appContext)
 
-        scope.launch {
-            val repo = repository(appContext)
-            repo.startSession(
+        scope.launch(Dispatchers.IO) {
+            val totalMinutes = (((mergedEnd - mergedStart) + 59_999L) / 60_000L)
+                .toInt()
+                .coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
+            repository(appContext).startSession(
                 title = title,
-                durationMinutes = (nextMax / 60).coerceAtLeast(1),
-                untilLabel = nextUntil,
+                durationMinutes = totalMinutes,
+                untilLabel = untilLabel,
             )
-            repo.saveRemainingSeconds(nextRemaining)
         }
     }
 
     fun startCurrentPreviewSession(context: Context) {
         val current = _timerState.value
-        val mins = (current.remainingSeconds / 60).coerceAtLeast(1)
+        val mins = ((current.remainingSeconds + 59) / 60).coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
         startFocusSession(
             context = context,
             minutes = mins,
@@ -292,79 +516,155 @@ object FocusSessionController {
 
     fun togglePause(context: Context) {
         val appContext = context.applicationContext
-        _timerState.update { current ->
-            if (!current.isActive) {
-                current.copy(isPaused = !current.isPaused)
-            } else {
-                val nextPaused = !current.isPaused
-                scope.launch {
-                    repository(appContext).saveRemainingSeconds(current.remainingSeconds)
-                }
-                current.copy(isPaused = nextPaused)
-            }
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val activeWindow = evaluation.activeWindow
+        if (activeWindow == null) {
+            _timerState.update { it.copy(isPaused = !it.isPaused) }
+            return
         }
+
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = readBootCount(appContext)
+
+        val updated = if (!activeWindow.isPaused) {
+            val remainingMillis = (activeWindow.endTimeMillis - evaluation.clock.effectiveNowMillis)
+                .coerceAtLeast(1_000L)
+            manualWindowSnapshot.copy(
+                title = activeWindow.title,
+                startTimeMillis = activeWindow.startTimeMillis,
+                endTimeMillis = activeWindow.endTimeMillis,
+                isPaused = true,
+                pausedRemainingMillis = remainingMillis,
+            )
+        } else {
+            val remainingMillis = (activeWindow.pausedRemainingMillis ?: 60_000L).coerceAtLeast(1_000L)
+            val newEnd = nowWall + remainingMillis
+            PersistedManualWindow(
+                title = activeWindow.title,
+                startTimeMillis = activeWindow.startTimeMillis.takeIf { it > 0L } ?: nowWall,
+                endTimeMillis = newEnd,
+                isPaused = false,
+                pausedRemainingMillis = 0L,
+                clockAnchorWallMillis = nowWall,
+                clockAnchorElapsedMillis = nowElapsed,
+                clockAnchorBootCount = bootCount,
+                dismissedUntilMillis = 0L,
+            )
+        }
+
+        persistManualWindowAsync(appContext, updated)
+        syncEnforcementFromClock(appContext)
     }
 
     fun addFiveMinutes(context: Context) {
         val appContext = context.applicationContext
-        _timerState.update { current ->
-            val added = 5 * 60
-            val nextRemaining = current.remainingSeconds + added
-            val nextMax = maxOf(current.maxSeconds, nextRemaining)
-            val nextUntil = computeUntilLabel((nextRemaining / 60).coerceAtLeast(1))
-            scope.launch {
-                val repo = repository(appContext)
-                repo.startSession(
-                    title = current.sessionTitle,
-                    durationMinutes = (nextMax / 60).coerceAtLeast(1),
-                    untilLabel = nextUntil,
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val activeWindow = evaluation.activeWindow
+        val addedMillis = 5 * 60_000L
+
+        if (activeWindow == null) {
+            _timerState.update { current ->
+                val nextRemaining = (current.remainingSeconds + 300)
+                    .coerceAtMost(FocusWindowEngine.MAX_WINDOW_MINUTES * 60)
+                val nextMax = maxOf(current.maxSeconds, nextRemaining)
+                current.copy(
+                    remainingSeconds = nextRemaining,
+                    maxSeconds = nextMax,
+                    untilLabel = formatUntilLabel(System.currentTimeMillis() + nextRemaining * 1_000L),
                 )
-                repo.saveRemainingSeconds(nextRemaining)
             }
-            current.copy(
-                remainingSeconds = nextRemaining,
-                maxSeconds = nextMax,
-                untilLabel = nextUntil,
+            return
+        }
+
+        val effectiveNow = evaluation.clock.effectiveNowMillis
+        val maxEnd = effectiveNow + FocusWindowEngine.MAX_WINDOW_MINUTES * 60_000L
+        val updated = if (activeWindow.isPaused) {
+            val nextPausedRemaining = ((activeWindow.pausedRemainingMillis ?: 0L) + addedMillis)
+                .coerceAtMost(FocusWindowEngine.MAX_WINDOW_MINUTES * 60_000L)
+            manualWindowSnapshot.copy(
+                title = activeWindow.title,
+                startTimeMillis = activeWindow.startTimeMillis,
+                endTimeMillis = (activeWindow.endTimeMillis + addedMillis).coerceAtMost(maxEnd),
+                isPaused = true,
+                pausedRemainingMillis = nextPausedRemaining,
+            )
+        } else {
+            val nextEnd = (activeWindow.endTimeMillis + addedMillis).coerceAtMost(maxEnd)
+            manualWindowSnapshot.copy(
+                title = activeWindow.title,
+                startTimeMillis = activeWindow.startTimeMillis,
+                endTimeMillis = nextEnd,
+                isPaused = false,
+                pausedRemainingMillis = 0L,
             )
         }
+
+        persistManualWindowAsync(appContext, updated)
+        syncEnforcementFromClock(appContext)
     }
 
     fun resetCurrentSession(context: Context) {
         val appContext = context.applicationContext
-        _timerState.update { current ->
-            val resetRemaining = current.maxSeconds.coerceAtLeast(60)
-            val nextUntil = computeUntilLabel((resetRemaining / 60).coerceAtLeast(1))
-            scope.launch {
-                repository(appContext).saveRemainingSeconds(resetRemaining)
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val activeWindow = evaluation.activeWindow
+
+        if (activeWindow == null) {
+            _timerState.update { current ->
+                val resetRemaining = current.maxSeconds.coerceAtLeast(60)
+                current.copy(
+                    remainingSeconds = resetRemaining,
+                    isPaused = false,
+                    untilLabel = formatUntilLabel(System.currentTimeMillis() + resetRemaining * 1_000L),
+                )
             }
-            current.copy(
-                remainingSeconds = resetRemaining,
-                isPaused = false,
-                untilLabel = nextUntil,
-            )
+            return
         }
+
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = readBootCount(appContext)
+        val durationMillis = activeWindow.durationMillis
+            .coerceIn(60_000L, FocusWindowEngine.MAX_WINDOW_MINUTES * 60_000L)
+
+        val persisted = PersistedManualWindow(
+            title = activeWindow.title,
+            startTimeMillis = nowWall,
+            endTimeMillis = nowWall + durationMillis,
+            isPaused = false,
+            pausedRemainingMillis = 0L,
+            clockAnchorWallMillis = nowWall,
+            clockAnchorElapsedMillis = nowElapsed,
+            clockAnchorBootCount = bootCount,
+            dismissedUntilMillis = 0L,
+        )
+        persistManualWindowAsync(appContext, persisted)
+        syncEnforcementFromClock(appContext)
     }
 
     fun endFocusSession(context: Context) {
         val appContext = context.applicationContext
-        tickerJob?.cancel()
-        tickerJob = null
-        stopUsageAccessGuard()
-        _allowedAppPassThrough.value = null
-        stopAmbientAudio()
-        _timerState.update { current ->
-            current.copy(
-                isActive = false,
-                isPaused = false,
-            )
-        }
-        FocusOverlayService.stop(appContext)
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val dismissedUntil = evaluation.activeWindow?.endTimeMillis ?: 0L
+
+        val cleared = PersistedManualWindow(
+            title = evaluation.activeWindow?.title ?: _timerState.value.sessionTitle,
+            startTimeMillis = 0L,
+            endTimeMillis = 0L,
+            isPaused = false,
+            pausedRemainingMillis = 0L,
+            clockAnchorWallMillis = 0L,
+            clockAnchorElapsedMillis = -1L,
+            clockAnchorBootCount = -1,
+            dismissedUntilMillis = dismissedUntil,
+        )
+        persistManualWindowAsync(appContext, cleared)
+        syncEnforcementFromClock(appContext)
     }
 
     /**
      * Launches a permitted external app from the Rules allowlist and transitions the
      * system overlay into a non-blocking floating timer pill so the app is usable.
-     * Returns true if an Android activity was launched, false if unavailable on device.
      */
     fun openPermittedExternalApp(context: Context, rule: AllowedAppRuleEntity): Boolean {
         if (!rule.isPermitted) return false
@@ -378,7 +678,7 @@ object FocusSessionController {
                 true
             }.getOrDefault(false)
             if (launched) {
-                if (_timerState.value.isActive) {
+                if (isFocusActiveNow(appContext)) {
                     _allowedAppPassThrough.value = rule.appName
                 }
                 return true
@@ -432,62 +732,33 @@ object FocusSessionController {
         audioJob = null
     }
 
-    private fun startTicker(appContext: Context) {
-        tickerJob?.cancel()
-        tickerJob = scope.launch {
-            var ticksSinceSave = 0
+    /**
+     * Lightweight display refresh loop that recomputes the UI countdown from the persisted
+     * end timestamp every second. Enforcement never depends on this loop being alive.
+     */
+    fun ensureUiRefreshLoopRunning(context: Context) {
+        val appContext = context.applicationContext
+        if (uiRefreshJob?.isActive == true) return
+        uiRefreshJob = scope.launch {
             while (isActive) {
-                delay(1000L)
-                var completed = false
-                var saveValue: Int? = null
-
-                _timerState.update { current ->
-                    if (!current.isActive) {
-                        current
-                    } else if (!current.isPaused && current.remainingSeconds > 0) {
-                        val nextRemaining = current.remainingSeconds - 1
-                        ticksSinceSave++
-                        if (nextRemaining == 0) {
-                            completed = true
-                            saveValue = 0
-                            current.copy(
-                                remainingSeconds = 0,
-                                isActive = false,
-                                isPaused = false,
-                            )
-                        } else {
-                            if (ticksSinceSave >= 5) {
-                                ticksSinceSave = 0
-                                saveValue = nextRemaining
-                            }
-                            current.copy(remainingSeconds = nextRemaining)
-                        }
-                    } else {
-                        current
-                    }
-                }
-
-                saveValue?.let { remaining ->
-                    repository(appContext).saveRemainingSeconds(remaining)
-                }
-
-                if (completed) {
-                    stopUsageAccessGuard()
-                    _allowedAppPassThrough.value = null
-                    stopAmbientAudio()
-                    FocusOverlayService.stop(appContext)
-                    break
-                }
+                delay(UI_REFRESH_INTERVAL_MS)
+                val stillActive = syncEnforcementFromClock(appContext)
+                if (!stillActive) break
             }
         }
     }
 
-    private fun startUsageAccessGuard(appContext: Context) {
-        usageGuardJob?.cancel()
+    private fun stopUiRefreshLoop() {
+        uiRefreshJob?.cancel()
+        uiRefreshJob = null
+    }
+
+    private fun ensureUsageAccessGuardRunning(appContext: Context) {
+        if (usageGuardJob?.isActive == true) return
         usageGuardJob = scope.launch(Dispatchers.IO) {
-            while (isActive && _timerState.value.isActive) {
+            while (isActive && isFocusActiveNow(appContext)) {
                 delay(USAGE_POLL_INTERVAL_MS)
-                if (!antiBypassGuardEnabledCache || !_timerState.value.isActive) continue
+                if (!antiBypassGuardEnabledCache) continue
                 val hasUsage = FocusGuardEvaluator.isUsageAccessGranted(appContext)
                 _usageAccessGranted.value = hasUsage
                 if (!hasUsage) continue
@@ -505,8 +776,85 @@ object FocusSessionController {
         usageGuardJob = null
     }
 
-    private const val USAGE_POLL_INTERVAL_MS = 600L
-    private const val ENFORCE_COOLDOWN_MS = 350L
+    private fun ensureSnapshotsHydrated(appContext: Context) {
+        if (snapshotsHydrated) return
+        synchronized(hydrationLock) {
+            if (snapshotsHydrated) return
+            runBlocking(Dispatchers.IO) {
+                reloadSnapshotsFromDisk(appContext)
+            }
+            snapshotsHydrated = true
+        }
+        ensureObserversStarted(appContext)
+    }
+
+    private suspend fun reloadSnapshotsFromDisk(appContext: Context) {
+        val repo = repository(appContext)
+        repo.ensureSeeded()
+        val prefs = repo.preferences.first()
+        val manual = repo.manualWindow.first()
+        val schedules = repo.schedules.first()
+        val prayerSettings = repo.prayerSettings.first()
+        val permittedRules = repo.permittedAppRules.first()
+
+        preferencesSnapshot = prefs
+        manualWindowSnapshot = manual
+        schedulesSnapshot = schedules
+        prayerSettingsSnapshot = prayerSettings
+        antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
+        allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, permittedRules)
+        activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
+        snapshotsHydrated = true
+    }
+
+    private fun ensureObserversStarted(appContext: Context) {
+        if (observersStarted) return
+        synchronized(hydrationLock) {
+            if (observersStarted) return
+            observersStarted = true
+        }
+
+        val repo = repository(appContext)
+        scope.launch(Dispatchers.IO) {
+            repo.manualWindow.collect { manual ->
+                manualWindowSnapshot = manual
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repo.schedules.collect { schedules ->
+                schedulesSnapshot = schedules
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repo.preferences.collect { prefs ->
+                preferencesSnapshot = prefs
+                antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repo.prayerSettings.collect { settings ->
+                prayerSettingsSnapshot = settings
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repo.permittedAppRules.collect { rules ->
+                allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, rules)
+            }
+        }
+    }
+
+    private fun persistManualWindowAsync(appContext: Context, window: PersistedManualWindow) {
+        manualWindowSnapshot = window
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                repository(appContext).saveManualWindow(window)
+            }
+        }
+    }
+
+    private fun readBootCount(context: Context): Int = runCatching {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    }.getOrDefault(-1)
 
     private fun startAmbientAudio(track: AmbientTrack) {
         audioJob?.cancel()
@@ -583,10 +931,8 @@ object FocusSessionController {
         return FocusRepository(db.focusDao(), FocusPreferencesStore(context))
     }
 
-    private fun computeUntilLabel(durationMinutes: Int): String {
-        val cal = Calendar.getInstance()
-        cal.add(Calendar.MINUTE, durationMinutes.coerceAtLeast(1))
+    private fun formatUntilLabel(endTimeMillis: Long): String {
         val fmt = SimpleDateFormat("hh:mm a", Locale.US)
-        return "Until ${fmt.format(cal.time)}"
+        return "Until ${fmt.format(Date(endTimeMillis))}"
     }
 }

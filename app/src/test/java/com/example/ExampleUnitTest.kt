@@ -272,4 +272,267 @@ class ExampleUnitTest {
             )
         )
     }
+
+    @Test
+    fun isFocusActiveNow_handlesScheduledWindowCrossingMidnight() {
+        val tz = TimeZone.getTimeZone("UTC")
+        // 2026-06-15 is a Monday (dayIndex = 0). Window starts Mon 22:00 for 10 hours -> Tue 08:00.
+        val schedule = FocusScheduleEntity(
+            id = 10L,
+            label = "Night Lockdown",
+            hour24 = 22,
+            minute = 0,
+            durationMinutes = 10 * 60, // 600 min (> 180 min)
+            daysMask = "0", // Monday only
+            isEnabled = true,
+        )
+
+        val beforeStart = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.JUNE, 15, 21, 59, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val afterMidnight = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.JUNE, 16, 1, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val afterEnd = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.JUNE, 16, 8, 1, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        assertFalse(
+            com.example.service.FocusWindowEngine.isFocusActiveNow(
+                nowWallMillis = beforeStart,
+                nowElapsedMillis = 100_000L,
+                manualWindow = com.example.service.PersistedManualWindow(),
+                schedules = listOf(schedule),
+                autoStartSchedules = true,
+                prayerSettings = PrayerSettings(enabled = false),
+                timeZone = tz,
+            )
+        )
+        assertTrue(
+            com.example.service.FocusWindowEngine.isFocusActiveNow(
+                nowWallMillis = afterMidnight,
+                nowElapsedMillis = 200_000L,
+                manualWindow = com.example.service.PersistedManualWindow(),
+                schedules = listOf(schedule),
+                autoStartSchedules = true,
+                prayerSettings = PrayerSettings(enabled = false),
+                timeZone = tz,
+            )
+        )
+        assertFalse(
+            com.example.service.FocusWindowEngine.isFocusActiveNow(
+                nowWallMillis = afterEnd,
+                nowElapsedMillis = 300_000L,
+                manualWindow = com.example.service.PersistedManualWindow(),
+                schedules = listOf(schedule),
+                autoStartSchedules = true,
+                prayerSettings = PrayerSettings(enabled = false),
+                timeZone = tz,
+            )
+        )
+    }
+
+    @Test
+    fun isFocusActiveNow_handlesPrayerWindowCrossingMidnight() {
+        val tz = TimeZone.getTimeZone("Asia/Riyadh")
+        // Enable Maghrib for 14 hours (840 min, Maghrib ~18:30 -> next morning ~08:30)
+        val settings = PrayerSettings(
+            enabled = true,
+            locationName = "Makkah, Saudi Arabia",
+            latitude = 21.4225,
+            longitude = 39.8262,
+            calcMethod = PrayerCalcMethod.UMM_AL_QURA,
+            fajrEnabled = false,
+            dhuhrEnabled = false,
+            asrEnabled = false,
+            maghribEnabled = true,
+            maghribDurationMinutes = 14 * 60,
+            ishaEnabled = false,
+        )
+
+        val nextMorning0300 = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.MARCH, 16, 3, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val eval = com.example.service.FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = nextMorning0300,
+            nowElapsedMillis = 500_000L,
+            manualWindow = com.example.service.PersistedManualWindow(),
+            schedules = emptyList(),
+            autoStartSchedules = false,
+            prayerSettings = settings,
+            timeZone = tz,
+        )
+        assertTrue("Expected Maghrib-to-morning window to remain active at 03:00", eval.isActive)
+        assertEquals("Maghrib Prayer", eval.activeWindow?.title)
+    }
+
+    @Test
+    fun isFocusActiveNow_survivesRebootMidWindow() {
+        val startWall = 1_750_000_000_000L
+        val endWall = startWall + 6 * 60 * 60_000L // 6-hour manual window
+        val persistedBeforeReboot = com.example.service.PersistedManualWindow(
+            title = "Deep Work",
+            startTimeMillis = startWall,
+            endTimeMillis = endWall,
+            clockAnchorWallMillis = startWall,
+            clockAnchorElapsedMillis = 9_000_000L,
+            clockAnchorBootCount = 12,
+        )
+
+        // Device reboots 2 hours into the window: elapsedRealtime resets to 30s (< 9_000_000L)
+        // and bootCount increments to 13.
+        val afterRebootWall = startWall + 2 * 60 * 60_000L
+        val afterRebootElapsed = 30_000L
+
+        val eval = com.example.service.FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = afterRebootWall,
+            nowElapsedMillis = afterRebootElapsed,
+            manualWindow = persistedBeforeReboot,
+            schedules = emptyList(),
+            autoStartSchedules = false,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 13,
+        )
+
+        assertTrue("Expected window to stay active after reboot mid-window", eval.isActive)
+        assertTrue("Expected reboot to be detected", eval.clock.rebooted)
+        assertFalse("Reboot should not be flagged as clock tampering", eval.clock.tampered)
+        val remainingSeconds = com.example.service.FocusWindowEngine.remainingSecondsFor(
+            eval.activeWindow!!,
+            eval.clock.effectiveNowMillis,
+        )
+        assertEquals(4 * 3600, remainingSeconds)
+    }
+
+    @Test
+    fun isFocusActiveNow_detectsClockTamperingAndKeepsWindowActiveUntilOriginalEnd() {
+        val startWall = 1_750_000_000_000L
+        val durationMs = 60 * 60_000L // 60 minutes
+        val endWall = startWall + durationMs
+        val anchorElapsed = 500_000L
+
+        val persisted = com.example.service.PersistedManualWindow(
+            title = "Deep Work",
+            startTimeMillis = startWall,
+            endTimeMillis = endWall,
+            clockAnchorWallMillis = startWall,
+            clockAnchorElapsedMillis = anchorElapsed,
+            clockAnchorBootCount = 7,
+        )
+
+        // 10 real minutes pass (elapsed + 10m), but user sets device clock FORWARD by 3 hours
+        val tamperedForwardWall = startWall + 3 * 60 * 60_000L
+        val elapsedPlus10m = anchorElapsed + 10 * 60_000L
+        val forwardEval = com.example.service.FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = tamperedForwardWall,
+            nowElapsedMillis = elapsedPlus10m,
+            manualWindow = persisted,
+            schedules = emptyList(),
+            autoStartSchedules = false,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 7,
+        )
+        assertTrue("Window must stay active when clock jumps forward", forwardEval.isActive)
+        assertTrue("Forward clock jump must be flagged as tampering", forwardEval.clock.tampered)
+        assertEquals(
+            50 * 60,
+            com.example.service.FocusWindowEngine.remainingSecondsFor(
+                forwardEval.activeWindow!!,
+                forwardEval.clock.effectiveNowMillis,
+            ),
+        )
+
+        // User sets device clock BACKWARD by 2 hours while only 15 real minutes have elapsed
+        val tamperedBackwardWall = startWall - 2 * 60 * 60_000L
+        val elapsedPlus15m = anchorElapsed + 15 * 60_000L
+        val backwardEval = com.example.service.FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = tamperedBackwardWall,
+            nowElapsedMillis = elapsedPlus15m,
+            manualWindow = persisted,
+            schedules = emptyList(),
+            autoStartSchedules = false,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 7,
+        )
+        assertTrue("Window must stay active when clock jumps backward", backwardEval.isActive)
+        assertTrue("Backward clock jump must be flagged as tampering", backwardEval.clock.tampered)
+
+        // Once the real 60 minutes actually elapse monotonically, the window ends cleanly
+        val elapsedPlus61m = anchorElapsed + 61 * 60_000L
+        val expiredAfterRealDuration = com.example.service.FocusWindowEngine.isFocusActiveNow(
+            nowWallMillis = tamperedForwardWall + 51 * 60_000L,
+            nowElapsedMillis = elapsedPlus61m,
+            manualWindow = persisted,
+            schedules = emptyList(),
+            autoStartSchedules = false,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 7,
+        )
+        assertFalse("Window should end once original monotonic duration elapses", expiredAfterRealDuration)
+    }
+
+    @Test
+    fun focusGuard_systemAllowlistAllowsEssentialPackagesAndBlocksRestrictedPackages() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val ime = setOf("com.google.android.inputmethod.latin")
+
+        val alwaysAllowed = listOf(
+            "com.android.dialer",
+            "com.google.android.dialer",
+            "com.android.server.telecom",
+            "com.android.incallui",
+            "com.samsung.android.dialer",
+            "com.samsung.android.incallui",
+            "com.samsung.android.telecom",
+            "com.android.emergency",
+            "com.android.phone",
+            "com.android.systemui",
+            "android",
+            "com.google.android.inputmethod.latin",
+            "com.google.android.gms",
+            "com.android.documentsui",
+            "com.google.android.documentsui",
+            "com.google.android.providers.media.module",
+        )
+        alwaysAllowed.forEach { pkg ->
+            assertFalse(
+                "Expected system package $pkg to be allowed during focus",
+                FocusGuardEvaluator.shouldBlockPackage(
+                    packageName = pkg,
+                    ownPackageName = ownPkg,
+                    allowedExternalPackages = emptySet(),
+                    activeImePackages = ime,
+                    isFocusActive = true,
+                    guardEnabled = true,
+                ),
+            )
+        }
+
+        val alwaysBlocked = listOf(
+            "com.android.settings",
+            "com.samsung.android.settings",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+        )
+        alwaysBlocked.forEach { pkg ->
+            assertTrue(
+                "Expected restricted package $pkg to remain blocked during focus",
+                FocusGuardEvaluator.shouldBlockPackage(
+                    packageName = pkg,
+                    ownPackageName = ownPkg,
+                    allowedExternalPackages = setOf(pkg), // Even if somehow passed in, must stay blocked
+                    activeImePackages = ime,
+                    isFocusActive = true,
+                    guardEnabled = true,
+                ),
+            )
+        }
+    }
 }

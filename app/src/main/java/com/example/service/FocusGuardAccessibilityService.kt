@@ -7,7 +7,8 @@ import android.view.accessibility.AccessibilityEvent
 
 /**
  * Least-privilege AccessibilityService that observes only window state changes while a
- * Vesper Focus session is active. Never inspects window content or collapses the
+ * Vesper Focus window is active (statelessly verified via [FocusSessionController.isFocusActiveNow]).
+ * Never inspects window content (`canRetrieveWindowContent="false"`) or collapses the
  * notification shade; instantly kicks back out of Android Settings or any non-allowed app.
  */
 class FocusGuardAccessibilityService : AccessibilityService() {
@@ -17,12 +18,18 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isRunning = true
+        FocusSessionController.onProcessStart(applicationContext)
         FocusSessionController.refreshGuardPermissions(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+
+        // Statelessly check the clock against all persisted/scheduled/prayer windows on every event
+        if (!FocusSessionController.isFocusActiveNow(applicationContext)) {
+            return
+        }
 
         val packageName = event.packageName?.toString() ?: return
         if (!FocusSessionController.shouldBlockForegroundPackage(applicationContext, packageName)) {

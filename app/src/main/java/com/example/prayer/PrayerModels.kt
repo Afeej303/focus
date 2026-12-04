@@ -97,9 +97,9 @@ data class PrayerSettings(
 
     fun durationFor(prayer: PrayerName, isFriday: Boolean): Int {
         if (prayer == PrayerName.DHUHR && isFriday) {
-            return jumuahDurationMinutes.coerceIn(10, 120)
+            return jumuahDurationMinutes.coerceIn(1, 1440)
         }
-        return baseDurationFor(prayer).coerceIn(5, 90)
+        return baseDurationFor(prayer).coerceIn(1, 1440)
     }
 
     fun displayTitleFor(prayer: PrayerName, isFriday: Boolean): String =

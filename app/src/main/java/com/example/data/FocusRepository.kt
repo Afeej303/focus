@@ -18,7 +18,12 @@ class FocusRepository(
     val allAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getAllAppRules()
     val permittedAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getPermittedAppRules()
     val preferences: Flow<FocusPreferences> = prefsStore.preferencesFlow
+    val manualWindow: Flow<com.example.service.PersistedManualWindow> = prefsStore.manualWindowFlow
     val prayerSettings: Flow<PrayerSettings> = prefsStore.prayerSettingsFlow
+
+    suspend fun saveManualWindow(window: com.example.service.PersistedManualWindow) {
+        prefsStore.saveManualWindow(window)
+    }
 
     suspend fun ensureSeeded() {
         seedMutex.withLock {
@@ -52,7 +57,7 @@ class FocusRepository(
                 label = cleanLabel,
                 hour24 = hour24.coerceIn(0, 23),
                 minute = minute.coerceIn(0, 59),
-                durationMinutes = durationMinutes.coerceIn(5, 180),
+                durationMinutes = durationMinutes.coerceIn(1, 1440),
                 daysMask = cleanDays,
                 isEnabled = isEnabled,
             )

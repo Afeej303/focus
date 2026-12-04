@@ -46,9 +46,15 @@ data class ActiveTimerState(
 ) {
     val formattedTime: String
         get() {
-            val mins = remainingSeconds / 60
-            val secs = remainingSeconds % 60
-            return "%02d:%02d".format(mins, secs)
+            val safe = remainingSeconds.coerceAtLeast(0)
+            val hours = safe / 3600
+            val mins = (safe % 3600) / 60
+            val secs = safe % 60
+            return if (hours > 0) {
+                "%d:%02d:%02d".format(hours, mins, secs)
+            } else {
+                "%02d:%02d".format(mins, secs)
+            }
         }
 
     val progressFraction: Float
@@ -353,10 +359,12 @@ class VesperViewModel(
     private suspend fun syncScheduleAlarms() {
         val currentSchedules = repository.schedules.first()
         FocusScheduleScheduler.syncAllSchedules(appContext, currentSchedules)
+        FocusSessionController.onBootOrAlarmEvent(appContext)
     }
 
     private suspend fun syncPrayerAlarms() {
         val currentPrayerSettings = repository.prayerSettings.first()
         FocusScheduleScheduler.syncPrayerAlarms(appContext, currentPrayerSettings)
+        FocusSessionController.onBootOrAlarmEvent(appContext)
     }
 }

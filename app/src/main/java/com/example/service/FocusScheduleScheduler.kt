@@ -21,6 +21,8 @@ object FocusScheduleScheduler {
     const val ACTION_TRIGGER_PRAYER = "com.example.action.TRIGGER_PRAYER_FOCUS"
     const val EXTRA_PRAYER_NAME = "extra_prayer_name"
 
+    const val ACTION_WINDOW_END = "com.example.action.FOCUS_WINDOW_END"
+
     fun syncAllSchedules(context: Context, schedules: List<FocusScheduleEntity>) {
         schedules.forEach { schedule ->
             if (schedule.isEnabled) {
@@ -51,6 +53,31 @@ object FocusScheduleScheduler {
         }
     }
 
+    fun scheduleWindowEndAlarm(context: Context, endTimeMillis: Long) {
+        val now = System.currentTimeMillis()
+        if (endTimeMillis <= now + 500L) return
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val pendingIntent = buildWindowEndPendingIntent(context)
+        scheduleExactOrInexact(alarmManager, endTimeMillis, pendingIntent)
+    }
+
+    fun cancelWindowEndAlarm(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, FocusScheduleReceiver::class.java).apply {
+            action = ACTION_WINDOW_END
+        }
+        val existing = PendingIntent.getBroadcast(
+            context,
+            WINDOW_END_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (existing != null) {
+            alarmManager.cancel(existing)
+            existing.cancel()
+        }
+    }
+
     private fun schedulePrayerAlarm(
         context: Context,
         prayer: PrayerName,
@@ -59,23 +86,7 @@ object FocusScheduleScheduler {
         val triggerAtMillis = AdhanPrayerCalculator.computeNextTriggerMillis(prayer, settings)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pendingIntent = buildPrayerPendingIntent(context, prayer)
-
-        runCatching {
-            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
-            if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent,
-                )
-            } else {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent,
-                )
-            }
-        }
+        scheduleExactOrInexact(alarmManager, triggerAtMillis, pendingIntent)
     }
 
     private fun cancelPrayerAlarm(context: Context, prayer: PrayerName) {
@@ -99,23 +110,7 @@ object FocusScheduleScheduler {
         val triggerAtMillis = computeNextTriggerMillis(schedule) ?: return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pendingIntent = buildPendingIntent(context, schedule)
-
-        runCatching {
-            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
-            if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent,
-                )
-            } else {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent,
-                )
-            }
-        }
+        scheduleExactOrInexact(alarmManager, triggerAtMillis, pendingIntent)
     }
 
     fun cancelAlarm(context: Context, scheduleId: Long) {
@@ -157,7 +152,7 @@ object FocusScheduleScheduler {
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }
-            val dayIndex = calendarDayToMaskIndex(probe.get(Calendar.DAY_OF_WEEK))
+            val dayIndex = FocusWindowEngine.calendarDayToMaskIndex(probe.get(Calendar.DAY_OF_WEEK))
             if (dayIndex in activeDays && probe.timeInMillis > nowMillis + 1_000L) {
                 return probe.timeInMillis
             }
@@ -165,15 +160,27 @@ object FocusScheduleScheduler {
         return null
     }
 
-    private fun calendarDayToMaskIndex(dayOfWeek: Int): Int = when (dayOfWeek) {
-        Calendar.MONDAY -> 0
-        Calendar.TUESDAY -> 1
-        Calendar.WEDNESDAY -> 2
-        Calendar.THURSDAY -> 3
-        Calendar.FRIDAY -> 4
-        Calendar.SATURDAY -> 5
-        Calendar.SUNDAY -> 6
-        else -> 0
+    private fun scheduleExactOrInexact(
+        alarmManager: AlarmManager,
+        triggerAtMillis: Long,
+        pendingIntent: PendingIntent,
+    ) {
+        runCatching {
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent,
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent,
+                )
+            }
+        }
     }
 
     private fun buildPendingIntent(context: Context, schedule: FocusScheduleEntity): PendingIntent {
@@ -204,7 +211,21 @@ object FocusScheduleScheduler {
         )
     }
 
+    private fun buildWindowEndPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, FocusScheduleReceiver::class.java).apply {
+            action = ACTION_WINDOW_END
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            WINDOW_END_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     private fun requestCodeFor(scheduleId: Long): Int = (40_000L + (scheduleId % 10_000L)).toInt()
 
     private fun prayerRequestCodeFor(prayer: PrayerName): Int = 50_000 + prayer.ordinal
+
+    private const val WINDOW_END_REQUEST_CODE = 59_999
 }

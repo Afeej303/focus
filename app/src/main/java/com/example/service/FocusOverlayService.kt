@@ -116,14 +116,18 @@ class FocusOverlayService : Service() {
             return START_NOT_STICKY
         }
 
-        val state = FocusSessionController.timerState.value
-        if (!state.isActive) {
+        if (!FocusSessionController.isFocusActiveNow(applicationContext)) {
             removeOverlayWindow()
             stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY
         }
 
+        FocusSessionController.syncEnforcementFromClock(
+            context = applicationContext,
+            startOverlayIfActive = false,
+        )
+        val state = FocusSessionController.timerState.value
         val notification = buildNotification(state.sessionTitle, state.formattedTime)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceCompat.startForeground(
@@ -135,16 +139,19 @@ class FocusOverlayService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        isRunning = true
 
         if (Settings.canDrawOverlays(this)) {
             attachOverlayWindowIfNeeded()
         }
 
+        FocusSessionController.ensureUiRefreshLoopRunning(applicationContext)
         observeSessionForNotificationAndLifecycle()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
         notificationUpdateJob?.cancel()
         passThroughJob?.cancel()
         removeOverlayWindow()
@@ -474,6 +481,10 @@ class FocusOverlayService : Service() {
     }
 
     companion object {
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
         private const val CHANNEL_ID = "vesper_focus_lock_channel"
         private const val NOTIFICATION_ID = 1042
         private const val ACTION_START = "com.example.action.START_FOCUS_OVERLAY"

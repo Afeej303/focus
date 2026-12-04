@@ -7,12 +7,15 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.prayer.PrayerAsrMadhab
 import com.example.prayer.PrayerCalcMethod
 import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
+import com.example.service.FocusWindowEngine
+import com.example.service.PersistedManualWindow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -44,6 +47,17 @@ class FocusPreferencesStore(private val context: Context) {
         val ACTIVE_SESSION_UNTIL_LABEL = stringPreferencesKey("active_session_until_label")
         val FOCUS_NOTES_TEXT = stringPreferencesKey("focus_notes_text")
 
+        // Persisted stateless focus window & monotonic clock-tamper anchor
+        val MANUAL_WINDOW_TITLE = stringPreferencesKey("manual_window_title")
+        val MANUAL_WINDOW_START_MILLIS = longPreferencesKey("manual_window_start_millis")
+        val MANUAL_WINDOW_END_MILLIS = longPreferencesKey("manual_window_end_millis")
+        val MANUAL_WINDOW_PAUSED = booleanPreferencesKey("manual_window_paused")
+        val MANUAL_WINDOW_PAUSED_REMAINING_MILLIS = longPreferencesKey("manual_window_paused_remaining_millis")
+        val CLOCK_ANCHOR_WALL_MILLIS = longPreferencesKey("clock_anchor_wall_millis")
+        val CLOCK_ANCHOR_ELAPSED_MILLIS = longPreferencesKey("clock_anchor_elapsed_millis")
+        val CLOCK_ANCHOR_BOOT_COUNT = intPreferencesKey("clock_anchor_boot_count")
+        val DISMISSED_UNTIL_MILLIS = longPreferencesKey("dismissed_until_millis")
+
         // Islamic Prayer Focus settings
         val PRAYER_ENABLED = booleanPreferencesKey("prayer_focus_enabled")
         val PRAYER_LOCATION_NAME = stringPreferencesKey("prayer_location_name")
@@ -67,7 +81,8 @@ class FocusPreferencesStore(private val context: Context) {
 
     val preferencesFlow: Flow<FocusPreferences> = context.focusDataStore.data.map { prefs ->
         FocusPreferences(
-            customDurationMinutes = prefs[Keys.CUSTOM_DURATION_MINUTES] ?: 45,
+            customDurationMinutes = (prefs[Keys.CUSTOM_DURATION_MINUTES] ?: 45)
+                .coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
             blockNotifications = prefs[Keys.BLOCK_NOTIFICATIONS] ?: true,
             dimLockScreen = prefs[Keys.DIM_LOCK_SCREEN] ?: true,
             autoStartSchedules = prefs[Keys.AUTO_START_SCHEDULES] ?: true,
@@ -77,6 +92,20 @@ class FocusPreferencesStore(private val context: Context) {
             activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: (23 * 60 + 40),
             activeSessionUntilLabel = prefs[Keys.ACTIVE_SESSION_UNTIL_LABEL] ?: "Until 09:00 AM",
             focusNotesText = prefs[Keys.FOCUS_NOTES_TEXT] ?: "",
+        )
+    }
+
+    val manualWindowFlow: Flow<PersistedManualWindow> = context.focusDataStore.data.map { prefs ->
+        PersistedManualWindow(
+            title = prefs[Keys.MANUAL_WINDOW_TITLE] ?: "Deep Work",
+            startTimeMillis = prefs[Keys.MANUAL_WINDOW_START_MILLIS] ?: 0L,
+            endTimeMillis = prefs[Keys.MANUAL_WINDOW_END_MILLIS] ?: 0L,
+            isPaused = prefs[Keys.MANUAL_WINDOW_PAUSED] ?: false,
+            pausedRemainingMillis = prefs[Keys.MANUAL_WINDOW_PAUSED_REMAINING_MILLIS] ?: 0L,
+            clockAnchorWallMillis = prefs[Keys.CLOCK_ANCHOR_WALL_MILLIS] ?: 0L,
+            clockAnchorElapsedMillis = prefs[Keys.CLOCK_ANCHOR_ELAPSED_MILLIS] ?: -1L,
+            clockAnchorBootCount = prefs[Keys.CLOCK_ANCHOR_BOOT_COUNT] ?: -1,
+            dismissedUntilMillis = prefs[Keys.DISMISSED_UNTIL_MILLIS] ?: 0L,
         )
     }
 
@@ -90,22 +119,36 @@ class FocusPreferencesStore(private val context: Context) {
             asrMadhab = PrayerAsrMadhab.fromNameOrDefault(prefs[Keys.PRAYER_ASR_MADHAB]),
             offsetMinutes = (prefs[Keys.PRAYER_OFFSET_MINUTES] ?: 0).coerceIn(-15, 15),
             fajrEnabled = prefs[Keys.PRAYER_FAJR_ENABLED] ?: true,
-            fajrDurationMinutes = (prefs[Keys.PRAYER_FAJR_DURATION] ?: 15).coerceIn(5, 90),
+            fajrDurationMinutes = (prefs[Keys.PRAYER_FAJR_DURATION] ?: 15).coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
             dhuhrEnabled = prefs[Keys.PRAYER_DHUHR_ENABLED] ?: true,
-            dhuhrDurationMinutes = (prefs[Keys.PRAYER_DHUHR_DURATION] ?: 15).coerceIn(5, 90),
+            dhuhrDurationMinutes = (prefs[Keys.PRAYER_DHUHR_DURATION] ?: 15).coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
             asrEnabled = prefs[Keys.PRAYER_ASR_ENABLED] ?: true,
-            asrDurationMinutes = (prefs[Keys.PRAYER_ASR_DURATION] ?: 15).coerceIn(5, 90),
+            asrDurationMinutes = (prefs[Keys.PRAYER_ASR_DURATION] ?: 15).coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
             maghribEnabled = prefs[Keys.PRAYER_MAGHRIB_ENABLED] ?: true,
-            maghribDurationMinutes = (prefs[Keys.PRAYER_MAGHRIB_DURATION] ?: 15).coerceIn(5, 90),
+            maghribDurationMinutes = (prefs[Keys.PRAYER_MAGHRIB_DURATION] ?: 15).coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
             ishaEnabled = prefs[Keys.PRAYER_ISHA_ENABLED] ?: true,
-            ishaDurationMinutes = (prefs[Keys.PRAYER_ISHA_DURATION] ?: 15).coerceIn(5, 90),
-            jumuahDurationMinutes = (prefs[Keys.PRAYER_JUMUAH_DURATION] ?: 45).coerceIn(10, 120),
+            ishaDurationMinutes = (prefs[Keys.PRAYER_ISHA_DURATION] ?: 15).coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
+            jumuahDurationMinutes = (prefs[Keys.PRAYER_JUMUAH_DURATION] ?: 45).coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
         )
+    }
+
+    suspend fun saveManualWindow(window: PersistedManualWindow) {
+        context.focusDataStore.edit { prefs ->
+            prefs[Keys.MANUAL_WINDOW_TITLE] = window.title
+            prefs[Keys.MANUAL_WINDOW_START_MILLIS] = window.startTimeMillis
+            prefs[Keys.MANUAL_WINDOW_END_MILLIS] = window.endTimeMillis
+            prefs[Keys.MANUAL_WINDOW_PAUSED] = window.isPaused
+            prefs[Keys.MANUAL_WINDOW_PAUSED_REMAINING_MILLIS] = window.pausedRemainingMillis
+            prefs[Keys.CLOCK_ANCHOR_WALL_MILLIS] = window.clockAnchorWallMillis
+            prefs[Keys.CLOCK_ANCHOR_ELAPSED_MILLIS] = window.clockAnchorElapsedMillis
+            prefs[Keys.CLOCK_ANCHOR_BOOT_COUNT] = window.clockAnchorBootCount
+            prefs[Keys.DISMISSED_UNTIL_MILLIS] = window.dismissedUntilMillis
+        }
     }
 
     suspend fun setCustomDurationMinutes(minutes: Int) {
         context.focusDataStore.edit { prefs ->
-            prefs[Keys.CUSTOM_DURATION_MINUTES] = minutes.coerceIn(5, 120)
+            prefs[Keys.CUSTOM_DURATION_MINUTES] = minutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
         }
     }
 
@@ -201,7 +244,7 @@ class FocusPreferencesStore(private val context: Context) {
 
     suspend fun setJumuahDurationMinutes(minutes: Int) {
         context.focusDataStore.edit { prefs ->
-            prefs[Keys.PRAYER_JUMUAH_DURATION] = minutes.coerceIn(10, 120)
+            prefs[Keys.PRAYER_JUMUAH_DURATION] = minutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
         }
     }
 
@@ -227,7 +270,7 @@ class FocusPreferencesStore(private val context: Context) {
                 PrayerName.MAGHRIB -> Keys.PRAYER_MAGHRIB_DURATION
                 PrayerName.ISHA -> Keys.PRAYER_ISHA_DURATION
             }
-            prefs[key] = minutes.coerceIn(5, 90)
+            prefs[key] = minutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
         }
     }
 }
