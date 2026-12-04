@@ -1,0 +1,250 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Focus Session Overlay — Vesper Focus</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="95c31251b8c50425===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#FF5C00',
+        'on-primary': '#171B25',
+        'primary-container': '#3A2724',
+        'on-primary-container': '#FFB59A',
+        'secondary': '#303542',
+        'on-secondary': '#F1F4FA',
+        'accent': '#FF5C00',
+        'surface': '#242832',
+        'surface-dim': '#1D2029',
+        'surface-bright': '#303542',
+        'surface-container-lowest': '#1A1D25',
+        'surface-container-low': '#1D2029',
+        'surface-container': '#282C37',
+        'surface-container-high': '#303542',
+        'surface-container-highest': '#3A404F',
+        'on-surface': '#F1F4FA',
+        'on-surface-variant': '#9CA3B5',
+        'outline': '#434957',
+        'outline-variant': '#2F3440',
+        'success': '#34D399',
+        'on-success': '#0B291E',
+        'error': '#FF6B6B',
+        'on-error': '#2B0909',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '28px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '28px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Red Hat Mono"', 'sans-serif'],
+        'headline': ['"Alata"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['44px', { lineHeight: '50px', letterSpacing: '-1px', fontWeight: '600' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '400' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.25px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.25px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '220ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+  <style>
+    .neu-raised { box-shadow: -6px -6px 14px rgba(255, 255, 255, 0.045), 7px 7px 16px rgba(10, 12, 18, 0.72); }
+    .neu-raised-sm { box-shadow: -3px -3px 8px rgba(255, 255, 255, 0.045), 4px 4px 10px rgba(10, 12, 18, 0.7); }
+    .neu-pressed { box-shadow: inset 4px 4px 10px rgba(10, 12, 18, 0.78), inset -3px -3px 8px rgba(255, 255, 255, 0.04); }
+    .neu-dial-ring { box-shadow: inset 5px 5px 12px rgba(10, 12, 18, 0.8), inset -4px -4px 10px rgba(255, 255, 255, 0.04); }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-screen w-full max-w-md mx-auto bg-surface flex flex-col justify-between px-page-margin pt-gutter-xl pb-gutter-lg gap-gutter-lg">
+
+    <!-- Main Focus Session Content -->
+    <main class="flex-1 flex flex-col items-center justify-between gap-gutter-lg">
+      <!-- Top Dial Group -->
+      <div class="flex-1 flex flex-col items-center justify-center gap-gutter-lg w-full">
+        <!-- Session Title -->
+        <div class="text-center flex flex-col gap-gutter-xs">
+          <h1 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Deep Work</h1>
+        </div>
+
+        <!-- Circular Neumorphic Time-Left Clock -->
+        <div class="relative flex items-center justify-center w-56 h-56 rounded-full bg-surface-container-low neu-dial-ring p-2">
+          <!-- SVG Progress Arc -->
+          <svg class="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 224 224" aria-hidden="true">
+            <circle cx="112" cy="112" r="99" fill="none" stroke="#1D2029" stroke-width="10"></circle>
+            <circle id="timer-arc" cx="112" cy="112" r="99" fill="none" stroke="#FF5C00" stroke-width="10" stroke-linecap="round" stroke-dasharray="622.04" stroke-dashoffset="185" style="transform-box: fill-box; transform-origin: center center 0px; transition: stroke-dashoffset 400ms ease-out;"></circle>
+          </svg>
+
+          <!-- Inner Raised Dial Face -->
+          <div class="relative z-10 flex flex-col items-center justify-center w-44 h-44 rounded-full bg-surface-container neu-raised">
+            <span id="time-left-display" data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="display-lg-mobile" class="font-display text-display-lg-mobile text-on-surface tabular-nums">23:40</span>
+            <span data-component-id="typography-label" data-component-type="typography" data-component-variant="label" data-design-text-token="label-md" class="font-label text-label-md text-on-surface-variant mt-1">Time left</span>
+            <span id="session-status-badge" class="font-label text-label-sm text-primary mt-1" data-design-text-token="label-sm">Until 09:00 AM</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Allowed Apps List Section -->
+      <section class="w-full flex flex-col gap-gutter-sm" aria-label="Allowed apps">
+        <div class="flex items-center justify-between px-1">
+          <h2 class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Allowed apps</h2>
+          <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">4 permitted</span>
+        </div>
+
+        <div class="grid grid-cols-1 gap-gutter-sm">
+          <!-- App Row 1 -->
+          <div data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="neu-raised-sm rounded-lg bg-surface-container px-gutter-md py-3 flex items-center justify-between">
+            <div class="flex items-center gap-gutter-md">
+              <div class="neu-pressed h-10 w-10 rounded-sm bg-surface-container-low flex items-center justify-center text-primary">
+                <span class="material-symbols-outlined text-[20px]">edit_note</span>
+              </div>
+              <div class="flex flex-col">
+                <span class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Notes</span>
+                <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Unrestricted</span>
+              </div>
+            </div>
+            <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">Open</span>
+          </div>
+
+          <!-- App Row 2 -->
+          <div data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="neu-raised-sm rounded-lg bg-surface-container px-gutter-md py-3 flex items-center justify-between">
+            <div class="flex items-center gap-gutter-md">
+              <div class="neu-pressed h-10 w-10 rounded-sm bg-surface-container-low flex items-center justify-center text-on-surface">
+                <span class="material-symbols-outlined text-[20px]">headphones</span>
+              </div>
+              <div class="flex flex-col">
+                <span class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Ambient Audio</span>
+                <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Background play</span>
+              </div>
+            </div>
+            <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">Open</span>
+          </div>
+
+          <!-- App Row 3 -->
+          <div data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="neu-raised-sm rounded-lg bg-surface-container px-gutter-md py-3 flex items-center justify-between">
+            <div class="flex items-center gap-gutter-md">
+              <div class="neu-pressed h-10 w-10 rounded-sm bg-surface-container-low flex items-center justify-center text-on-surface">
+                <span class="material-symbols-outlined text-[20px]">calendar_today</span>
+              </div>
+              <div class="flex flex-col">
+                <span class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Calendar</span>
+                <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">View only</span>
+              </div>
+            </div>
+            <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">Open</span>
+          </div>
+
+          <!-- App Row 4 -->
+          <div data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="neu-raised-sm rounded-lg bg-surface-container px-gutter-md py-3 flex items-center justify-between">
+            <div class="flex items-center gap-gutter-md">
+              <div class="neu-pressed h-10 w-10 rounded-sm bg-surface-container-low flex items-center justify-center text-on-surface">
+                <span class="material-symbols-outlined text-[20px]">call</span>
+              </div>
+              <div class="flex flex-col">
+                <span class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Phone</span>
+                <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Starred contacts</span>
+              </div>
+            </div>
+            <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">Open</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+  </div>
+
+  <script>
+    (function () {
+      let totalSeconds = 24 * 60 + 18;
+      const maxSeconds = 45 * 60;
+      let paused = false;
+
+      const displayEl = document.getElementById('time-left-display');
+      const arcEl = document.getElementById('timer-arc');
+      const pauseBtn = document.getElementById('pause-btn');
+      const pauseIcon = document.getElementById('pause-icon');
+      const pauseLabel = document.getElementById('pause-label');
+      const addTimeBtn = document.getElementById('add-time-btn');
+      const statusBadge = document.getElementById('session-status-badge');
+      const circumference = 622.04;
+
+      function renderTimer() {
+        const mins = Math.floor(totalSeconds / 60);
+        const secs = totalSeconds % 60;
+        displayEl.textContent = String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+        const ratio = Math.min(1, Math.max(0, totalSeconds / maxSeconds));
+        arcEl.style.strokeDashoffset = String(circumference * (1 - ratio));
+      }
+
+      if (pauseBtn) {
+        pauseBtn.addEventListener('click', function () {
+          paused = !paused;
+          pauseIcon.textContent = paused ? 'play_arrow' : 'pause';
+          pauseLabel.textContent = paused ? 'Resume' : 'Pause';
+          statusBadge.textContent = paused ? 'Session paused' : 'Until 09:00 AM';
+        });
+      }
+
+      if (addTimeBtn) {
+        addTimeBtn.addEventListener('click', function () {
+          totalSeconds += 5 * 60;
+          renderTimer();
+        });
+      }
+
+      setInterval(function () {
+        if (!paused && totalSeconds > 0) {
+          totalSeconds -= 1;
+          renderTimer();
+        }
+      }, 1000);
+
+      renderTimer();
+    })();
+  </script>
+
+
+</body></html>

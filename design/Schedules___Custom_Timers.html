@@ -1,0 +1,423 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Schedules &amp; Custom Timers — Vesper Focus</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="95c31251b8c50425===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#FF5C00',
+        'on-primary': '#171B25',
+        'primary-container': '#3A2724',
+        'on-primary-container': '#FFB59A',
+        'secondary': '#303542',
+        'on-secondary': '#F1F4FA',
+        'accent': '#FF5C00',
+        'surface': '#242832',
+        'surface-dim': '#1D2029',
+        'surface-bright': '#303542',
+        'surface-container-lowest': '#1A1D25',
+        'surface-container-low': '#1D2029',
+        'surface-container': '#282C37',
+        'surface-container-high': '#303542',
+        'surface-container-highest': '#3A404F',
+        'on-surface': '#F1F4FA',
+        'on-surface-variant': '#9CA3B5',
+        'outline': '#434957',
+        'outline-variant': '#2F3440',
+        'success': '#34D399',
+        'on-success': '#0B291E',
+        'error': '#FF6B6B',
+        'on-error': '#2B0909',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '28px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '28px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Red Hat Mono"', 'sans-serif'],
+        'headline': ['"Alata"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['44px', { lineHeight: '50px', letterSpacing: '-1px', fontWeight: '600' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '400' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.25px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.25px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '220ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+  <style>
+    .neu-raised { box-shadow: -6px -6px 14px rgba(255, 255, 255, 0.045), 7px 7px 16px rgba(10, 12, 18, 0.72); }
+    .neu-raised-sm { box-shadow: -3px -3px 8px rgba(255, 255, 255, 0.045), 4px 4px 10px rgba(10, 12, 18, 0.7); }
+    .neu-pressed { box-shadow: inset 4px 4px 10px rgba(10, 12, 18, 0.78), inset -3px -3px 8px rgba(255, 255, 255, 0.04); }
+    input[type="range"].neu-range {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+    }
+    input[type="range"].neu-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 22px;
+      height: 22px;
+      border-radius: 9999px;
+      background: #F1F4FA;
+      border: 3px solid #FF5C00;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(10, 12, 18, 0.75);
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-screen w-full max-w-md mx-auto bg-surface flex flex-col justify-between px-page-margin pt-gutter-lg pb-gutter-lg">
+
+    <!-- Top Header -->
+    <header class="flex items-center justify-between">
+      <div class="flex flex-col">
+        <h1 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Schedules</h1>
+        <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Automated focus alarms</p>
+      </div>
+
+      <button id="open-schedule-modal" data-component-id="button-icon-active" data-component-type="button" data-component-variant="icon" type="button" aria-label="Create focus schedule" class="neu-raised-sm inline-flex h-11 w-11 items-center justify-center rounded-full bg-primary text-on-primary transition-transform duration-state-change ease-state-change active:scale-95">
+        <span class="material-symbols-outlined text-[22px]">add</span>
+      </button>
+    </header>
+
+    <!-- Main Content -->
+    <main class="flex flex-col gap-gutter-lg my-gutter-md">
+
+      <!-- Alarm-style Focus Schedules List -->
+      <section aria-label="Focus schedules" class="flex flex-col gap-gutter-md" id="schedules-list">
+
+        <!-- Schedule Card 1 (Active) -->
+        <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="neu-raised rounded-lg bg-surface-container p-gutter-md flex items-center justify-between gap-gutter-md">
+          <div class="flex flex-col gap-1">
+            <div class="flex items-baseline gap-gutter-sm">
+              <span class="font-display text-headline-md text-on-surface tabular-nums" data-design-text-token="headline-md">08:30</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">AM</span>
+              <span class="font-label text-label-sm text-primary ml-1" data-design-text-token="label-sm">90m</span>
+            </div>
+            <p class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Morning Deep Work</p>
+            <div class="flex items-center gap-1 mt-1">
+              <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">M</span>
+              <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">T</span>
+              <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">W</span>
+              <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">T</span>
+              <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">F</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">S</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">S</span>
+            </div>
+          </div>
+
+          <button data-component-id="toggle-standard-on" data-component-type="toggle" data-component-variant="standard" type="button" role="switch" aria-checked="true" aria-label="Toggle Morning Deep Work schedule" class="schedule-toggle relative inline-flex h-7 w-12 shrink-0 items-center rounded-full bg-primary p-1 transition-colors duration-state-change ease-state-change">
+            <span class="toggle-thumb neu-raised-sm h-5 w-5 translate-x-5 rounded-full bg-on-surface transition-transform duration-state-change ease-state-change"></span>
+          </button>
+        </article>
+
+        <!-- Schedule Card 2 (Active) -->
+        <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="neu-raised rounded-lg bg-surface-container p-gutter-md flex items-center justify-between gap-gutter-md">
+          <div class="flex flex-col gap-1">
+            <div class="flex items-baseline gap-gutter-sm">
+              <span class="font-display text-headline-md text-on-surface tabular-nums" data-design-text-token="headline-md">01:30</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">PM</span>
+              <span class="font-label text-label-sm text-primary ml-1" data-design-text-token="label-sm">45m</span>
+            </div>
+            <p class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Afternoon Sprint</p>
+            <div class="flex items-center gap-1 mt-1">
+              <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">M</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">T</span>
+              <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">W</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">T</span>
+              <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">F</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">S</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">S</span>
+            </div>
+          </div>
+
+          <button data-component-id="toggle-standard-on" data-component-type="toggle" data-component-variant="standard" type="button" role="switch" aria-checked="true" aria-label="Toggle Afternoon Sprint schedule" class="schedule-toggle relative inline-flex h-7 w-12 shrink-0 items-center rounded-full bg-primary p-1 transition-colors duration-state-change ease-state-change">
+            <span class="toggle-thumb neu-raised-sm h-5 w-5 translate-x-5 rounded-full bg-on-surface transition-transform duration-state-change ease-state-change"></span>
+          </button>
+        </article>
+
+        <!-- Schedule Card 3 (Inactive) -->
+        <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="neu-raised rounded-lg bg-surface-container p-gutter-md flex items-center justify-between gap-gutter-md">
+          <div class="flex flex-col gap-1">
+            <div class="flex items-baseline gap-gutter-sm">
+              <span class="font-display text-headline-md text-on-surface tabular-nums" data-design-text-token="headline-md">07:00</span>
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">PM</span>
+              <span class="font-label text-label-sm text-on-surface-variant ml-1" data-design-text-token="label-sm">30m</span>
+            </div>
+            <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Evening Reading</p>
+            <div class="flex items-center gap-1 mt-1">
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Every day</span>
+            </div>
+          </div>
+
+          <button data-component-id="toggle-standard" data-component-type="toggle" data-component-variant="standard" type="button" role="switch" aria-checked="false" aria-label="Toggle Evening Reading schedule" class="schedule-toggle neu-pressed relative inline-flex h-7 w-12 shrink-0 items-center rounded-full bg-surface-container-low p-1 transition-colors duration-state-change ease-state-change">
+            <span class="toggle-thumb neu-raised-sm h-5 w-5 translate-x-0 rounded-full bg-surface-container-highest transition-transform duration-state-change ease-state-change"></span>
+          </button>
+        </article>
+
+      </section>
+
+      <!-- Custom Focus Timers Section -->
+      <section id="custom-timers" aria-label="Custom focus timers" class="flex flex-col gap-gutter-md">
+        <div class="flex items-center justify-between">
+          <h2 class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Custom focus timers</h2>
+          <span id="custom-duration-readout" class="font-display text-title-md text-primary tabular-nums" data-design-text-token="title-md">45 min</span>
+        </div>
+
+        <!-- Preset Duration Tiles -->
+        <div class="grid grid-cols-4 gap-gutter-sm">
+          <button type="button" data-preset="15" class="preset-tile neu-raised-sm rounded-md bg-surface-container py-3 flex flex-col items-center gap-1 text-on-surface-variant transition-transform duration-state-change ease-state-change active:scale-95">
+            <span class="font-display text-body-md tabular-nums" data-design-text-token="body-md">15m</span>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">Quick</span>
+          </button>
+
+          <button type="button" data-preset="25" class="preset-tile neu-raised-sm rounded-md bg-surface-container py-3 flex flex-col items-center gap-1 text-on-surface-variant transition-transform duration-state-change ease-state-change active:scale-95">
+            <span class="font-display text-body-md tabular-nums" data-design-text-token="body-md">25m</span>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">Classic</span>
+          </button>
+
+          <button type="button" data-preset="45" class="preset-tile neu-pressed rounded-md bg-surface-container-low py-3 flex flex-col items-center gap-1 text-primary transition-transform duration-state-change ease-state-change active:scale-95">
+            <span class="font-display text-body-md tabular-nums" data-design-text-token="body-md">45m</span>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">Sprint</span>
+          </button>
+
+          <button type="button" data-preset="90" class="preset-tile neu-raised-sm rounded-md bg-surface-container py-3 flex flex-col items-center gap-1 text-on-surface-variant transition-transform duration-state-change ease-state-change active:scale-95">
+            <span class="font-display text-body-md tabular-nums" data-design-text-token="body-md">90m</span>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">Deep</span>
+          </button>
+        </div>
+
+        <!-- Neumorphic Duration Slider + Start CTA -->
+        <div class="neu-raised rounded-lg bg-surface-container p-gutter-md flex flex-col gap-gutter-md">
+          <div class="relative flex items-center h-6">
+            <div class="neu-pressed w-full h-3 rounded-full bg-surface-container-low overflow-hidden">
+              <div id="slider-fill" class="h-full bg-primary rounded-full" style="width: 35%;"></div>
+            </div>
+            <input id="custom-timer-slider" type="range" min="5" max="120" step="5" value="45" aria-label="Custom focus duration in minutes" class="neu-range absolute inset-0 w-full h-6 cursor-pointer">
+          </div>
+
+          <div class="flex items-center justify-between gap-gutter-md">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">5m – 120m range</span>
+            <a href="../focus-overlay/FocusSessionOverlay.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="neu-raised-sm inline-flex items-center justify-center rounded-full bg-primary px-5 py-2.5 text-on-primary transition-transform duration-state-change ease-state-change active:scale-95">
+              <span class="font-label text-label-md" data-design-text-token="label-md">Start timer</span>
+            </a>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Bottom Navigation Dock (Shell Parity with FocusSessionOverlay) -->
+    <nav aria-label="Primary navigation" class="grid grid-cols-4 gap-gutter-sm pt-gutter-sm">
+      <a href="../focus-overlay/FocusSessionOverlay.html" class="neu-raised-sm rounded-md bg-surface-container py-3 flex flex-col items-center justify-center gap-1 text-on-surface-variant hover:text-on-surface">
+        <span class="material-symbols-outlined text-[20px]">timelapse</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Overlay</span>
+      </a>
+
+      <a href="../focus-schedules/SchedulesAndTimers.html" aria-current="page" class="neu-pressed rounded-md bg-surface-container-low py-3 flex flex-col items-center justify-center gap-1 text-primary">
+        <span class="material-symbols-outlined text-[20px]">alarm</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Schedules</span>
+      </a>
+
+      <a href="#custom-timers" class="neu-raised-sm rounded-md bg-surface-container py-3 flex flex-col items-center justify-center gap-1 text-on-surface-variant hover:text-on-surface">
+        <span class="material-symbols-outlined text-[20px]">timer</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Timers</span>
+      </a>
+
+      <button type="button" class="neu-raised-sm rounded-md bg-surface-container py-3 flex flex-col items-center justify-center gap-1 text-on-surface-variant hover:text-on-surface">
+        <span class="material-symbols-outlined text-[20px]">tune</span>
+        <span class="font-label text-label-sm" data-design-text-token="label-sm">Rules</span>
+      </button>
+    </nav>
+
+  </div>
+
+  <!-- New Schedule Modal Sheet -->
+  <div id="schedule-modal" class="hidden fixed inset-0 z-50 bg-surface-container-lowest/80 flex items-end justify-center p-gutter-md">
+    <div class="neu-raised w-full max-w-md rounded-xl bg-surface-container p-gutter-lg flex flex-col gap-gutter-md">
+      <div class="flex items-center justify-between">
+        <h3 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">New schedule</h3>
+        <button id="close-schedule-modal" type="button" aria-label="Close modal" class="neu-raised-sm h-9 w-9 rounded-full bg-surface-container-high flex items-center justify-center text-on-surface-variant">
+          <span class="material-symbols-outlined text-[18px]">close</span>
+        </button>
+      </div>
+
+      <div class="flex flex-col gap-gutter-sm">
+        <label class="font-label text-label-md text-on-surface-variant" for="new-schedule-name">Session label</label>
+        <input id="new-schedule-name" type="text" value="Afternoon Review" class="neu-pressed rounded-md border-0 bg-surface-container-low px-gutter-md py-3 text-body-md text-on-surface focus:ring-2 focus:ring-primary">
+      </div>
+
+      <div class="grid grid-cols-2 gap-gutter-md">
+        <div class="flex flex-col gap-gutter-sm">
+          <label class="font-label text-label-md text-on-surface-variant" for="new-schedule-time">Start time</label>
+          <input id="new-schedule-time" type="time" value="15:00" class="neu-pressed rounded-md border-0 bg-surface-container-low px-gutter-md py-3 font-display text-body-md text-on-surface focus:ring-2 focus:ring-primary">
+        </div>
+        <div class="flex flex-col gap-gutter-sm">
+          <label class="font-label text-label-md text-on-surface-variant" for="new-schedule-duration">Duration</label>
+          <select id="new-schedule-duration" class="neu-pressed rounded-md border-0 bg-surface-container-low px-gutter-md py-3 font-display text-body-md text-on-surface focus:ring-2 focus:ring-primary">
+            <option value="25m">25 min</option>
+            <option value="45m" selected>45 min</option>
+            <option value="60m">60 min</option>
+            <option value="90m">90 min</option>
+          </select>
+        </div>
+      </div>
+
+      <button id="save-schedule-btn" type="button" class="neu-raised-sm w-full rounded-full bg-primary py-3 text-on-primary font-label text-label-md mt-2">
+        Save focus schedule
+      </button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      function bindToggle(btn) {
+        btn.addEventListener('click', function () {
+          const isOn = btn.getAttribute('aria-checked') === 'true';
+          const next = !isOn;
+          btn.setAttribute('aria-checked', String(next));
+          const thumb = btn.querySelector('.toggle-thumb');
+          const card = btn.closest('article');
+          if (next) {
+            btn.classList.remove('neu-pressed', 'bg-surface-container-low');
+            btn.classList.add('bg-primary');
+            thumb.classList.remove('translate-x-0', 'bg-surface-container-highest');
+            thumb.classList.add('translate-x-5', 'bg-on-surface');
+            if (card) card.classList.remove('opacity-80');
+          } else {
+            btn.classList.add('neu-pressed', 'bg-surface-container-low');
+            btn.classList.remove('bg-primary');
+            thumb.classList.add('translate-x-0', 'bg-surface-container-highest');
+            thumb.classList.remove('translate-x-5', 'bg-on-surface');
+            if (card) card.classList.add('opacity-80');
+          }
+        });
+      }
+
+      document.querySelectorAll('.schedule-toggle').forEach(bindToggle);
+
+      const slider = document.getElementById('custom-timer-slider');
+      const readout = document.getElementById('custom-duration-readout');
+      const fill = document.getElementById('slider-fill');
+      const presetTiles = document.querySelectorAll('.preset-tile');
+
+      function updateSlider(val) {
+        const num = Number(val);
+        readout.textContent = num + ' min';
+        const pct = ((num - 5) / (120 - 5)) * 100;
+        fill.style.width = pct + '%';
+        presetTiles.forEach(function (tile) {
+          const isMatch = Number(tile.dataset.preset) === num;
+          tile.classList.toggle('neu-pressed', isMatch);
+          tile.classList.toggle('bg-surface-container-low', isMatch);
+          tile.classList.toggle('text-primary', isMatch);
+          tile.classList.toggle('neu-raised-sm', !isMatch);
+          tile.classList.toggle('bg-surface-container', !isMatch);
+          tile.classList.toggle('text-on-surface-variant', !isMatch);
+        });
+      }
+
+      slider.addEventListener('input', function (e) {
+        updateSlider(e.target.value);
+      });
+
+      presetTiles.forEach(function (tile) {
+        tile.addEventListener('click', function () {
+          slider.value = tile.dataset.preset;
+          updateSlider(tile.dataset.preset);
+        });
+      });
+
+      const modal = document.getElementById('schedule-modal');
+      document.getElementById('open-schedule-modal').addEventListener('click', function () {
+        modal.classList.remove('hidden');
+      });
+      document.getElementById('close-schedule-modal').addEventListener('click', function () {
+        modal.classList.add('hidden');
+      });
+      document.getElementById('save-schedule-btn').addEventListener('click', function () {
+        const name = document.getElementById('new-schedule-name').value || 'Focus Session';
+        const timeVal = document.getElementById('new-schedule-time').value || '15:00';
+        const dur = document.getElementById('new-schedule-duration').value || '45m';
+        const parts = timeVal.split(':');
+        let h = parseInt(parts[0], 10);
+        const m = parts[1];
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        h = h % 12 || 12;
+        const formattedTime = String(h).padStart(2, '0') + ':' + m;
+
+        const article = document.createElement('article');
+        article.className = 'neu-raised rounded-lg bg-surface-container p-gutter-md flex items-center justify-between gap-gutter-md';
+        article.innerHTML =
+          '<div class="flex flex-col gap-1">' +
+            '<div class="flex items-baseline gap-gutter-sm">' +
+              '<span class="font-display text-headline-md text-on-surface tabular-nums">' + formattedTime + '</span>' +
+              '<span class="font-label text-label-sm text-on-surface-variant">' + ampm + '</span>' +
+              '<span class="font-label text-label-sm text-primary ml-1">' + dur + '</span>' +
+            '</div>' +
+            '<p class="font-body text-body-md text-on-surface">' + name + '</p>' +
+            '<div class="flex items-center gap-1 mt-1">' +
+              '<span class="font-label text-label-sm text-primary">M T W T F</span>' +
+            '</div>' +
+          '</div>' +
+          '<button type="button" role="switch" aria-checked="true" aria-label="Toggle ' + name + '" class="schedule-toggle relative inline-flex h-7 w-12 shrink-0 items-center rounded-full bg-primary p-1 transition-colors duration-state-change ease-state-change">' +
+            '<span class="toggle-thumb neu-raised-sm h-5 w-5 translate-x-5 rounded-full bg-on-surface transition-transform duration-state-change ease-state-change"></span>' +
+          '</button>';
+
+        document.getElementById('schedules-list').appendChild(article);
+        bindToggle(article.querySelector('.schedule-toggle'));
+        modal.classList.add('hidden');
+      });
+    })();
+  </script>
+
+
+</body></html>

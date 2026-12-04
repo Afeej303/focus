@@ -1,0 +1,124 @@
+<resources>
+    <string name="app_name">Vesper Focus</string>
+
+    <!-- Navigation Dock -->
+    <string name="nav_overlay">Overlay</string>
+    <string name="nav_schedules">Schedules</string>
+    <string name="nav_timers">Timers</string>
+    <string name="nav_rules">Rules</string>
+
+    <!-- Focus Session Overlay -->
+    <string name="overlay_default_title">Deep Work</string>
+    <string name="overlay_time_left">Time left</string>
+    <string name="overlay_until_default">Until 09:00 AM</string>
+    <string name="overlay_session_paused">Session paused</string>
+    <string name="overlay_session_complete">Session complete</string>
+    <string name="overlay_allowed_apps">Allowed apps</string>
+    <string name="overlay_permitted_count">%1$d permitted</string>
+    <string name="overlay_open_action">Open</string>
+    <string name="overlay_pause">Pause</string>
+    <string name="overlay_resume">Resume</string>
+    <string name="overlay_add_five_min">+5m</string>
+    <string name="overlay_reset">Reset</string>
+    <string name="overlay_no_permitted_apps">No apps permitted. Enable apps in Rules.</string>
+    <string name="overlay_open_rules">Manage Rules</string>
+
+    <!-- In-app quick drawers for allowed apps -->
+    <string name="notes_sheet_title">Focus Scratchpad</string>
+    <string name="notes_sheet_placeholder">Capture quick thoughts without leaving focus…</string>
+    <string name="notes_sheet_save">Save note</string>
+    <string name="audio_sheet_title">Ambient Audio</string>
+    <string name="audio_sheet_subtitle">Background soundscapes for deep work</string>
+    <string name="audio_track_rain">Night Rain</string>
+    <string name="audio_track_brown_noise">Warm Brown Noise</string>
+    <string name="audio_track_vesper_hum">Vesper Analog Hum</string>
+    <string name="app_launch_fallback_title">App Permitted</string>
+    <string name="app_launch_fallback_body">%1$s is allowed (%2$s) during your active focus session.</string>
+    <string name="close_action">Close</string>
+
+    <!-- Schedules & Custom Timers -->
+    <string name="schedules_title">Schedules</string>
+    <string name="schedules_subtitle">Automated focus alarms</string>
+    <string name="cd_create_schedule">Create focus schedule</string>
+    <string name="schedule_every_day">Every day</string>
+    <string name="schedules_empty_title">No focus schedules yet</string>
+    <string name="schedules_empty_subtitle">Tap + to automate your daily focus blocks.</string>
+    <string name="custom_timers_title">Custom focus timers</string>
+    <string name="custom_timers_range">5m – 120m range</string>
+    <string name="start_timer">Start timer</string>
+    <string name="preset_quick">Quick</string>
+    <string name="preset_classic">Classic</string>
+    <string name="preset_sprint">Sprint</string>
+    <string name="preset_deep">Deep</string>
+
+    <!-- New / Edit Schedule Modal -->
+    <string name="modal_new_schedule">New schedule</string>
+    <string name="modal_edit_schedule">Edit schedule</string>
+    <string name="modal_close">Close modal</string>
+    <string name="modal_session_label">Session label</string>
+    <string name="modal_default_label">Afternoon Review</string>
+    <string name="modal_start_time">Start time</string>
+    <string name="modal_duration">Duration</string>
+    <string name="modal_repeat_days">Repeat days</string>
+    <string name="modal_save_schedule">Save focus schedule</string>
+    <string name="modal_delete_schedule">Delete schedule</string>
+
+    <!-- Timers Tab -->
+    <string name="timers_title">Timers</string>
+    <string name="timers_subtitle">Precision focus blocks</string>
+    <string name="timers_active_session">Active session</string>
+    <string name="timers_resume_overlay">Open overlay</string>
+    <string name="timers_session_style">Session behavior</string>
+    <string name="timers_preset_label">Focus preset</string>
+
+    <!-- Rules Tab -->
+    <string name="rules_title">Focus rules</string>
+    <string name="rules_subtitle">Strictness &amp; allowed apps</string>
+    <string name="rules_strictness_section">Distraction shield</string>
+    <string name="rules_block_notifications">Block distracting notifications</string>
+    <string name="rules_block_notifications_desc">Silence banners and badges during active timers</string>
+    <string name="rules_dim_lock_screen">Dim lock screen</string>
+    <string name="rules_dim_lock_screen_desc">Keep ambient clock minimal while locked</string>
+    <string name="rules_auto_start">Auto-start scheduled alarms</string>
+    <string name="rules_auto_start_desc">Launch focus overlay when a schedule triggers</string>
+    <string name="rules_app_allowlist">App permissions</string>
+    <string name="rules_permitted_badge">%1$d allowed</string>
+
+    <!-- System-Wide Overlay Lockdown -->
+    <string name="overlay_start_focus">Start focus lock</string>
+    <string name="overlay_lock_active_badge">Strict lock active · Apps blocked</string>
+    <string name="overlay_blocked_during_lock">Locked</string>
+    <string name="overlay_permission_title">System Overlay Permission</string>
+    <string name="overlay_permission_granted_desc">Active timers cover all apps automatically</string>
+    <string name="overlay_permission_needed_desc">Allow drawing over other apps so no other app is accessible during focus</string>
+    <string name="overlay_permission_grant_cta">Grant permission</string>
+    <string name="overlay_permission_granted_badge">Enabled</string>
+    <string name="overlay_ready_label">Ready to focus</string>
+    <string name="schedule_start_now">Start schedule now</string>
+    <string name="fgs_channel_name">Focus Session Lock</string>
+    <string name="fgs_notification_title">Vesper Focus Active — %1$s</string>
+    <string name="fgs_notification_body">%1$s remaining · Other apps are blocked</string>
+    <string name="overlay_return_to_lock">Return to lock</string>
+    <string name="overlay_using_allowed_app">Permitted: %1$s</string>
+
+    <!-- Prayer Times Focus -->
+    <string name="prayer_section_title">Prayer focus</string>
+    <string name="prayer_section_off_subtitle">Auto-lock at daily Islamic prayer times</string>
+    <string name="prayer_configure_cta">Configure prayers</string>
+    <string name="prayer_sheet_title">Prayer focus settings</string>
+    <string name="prayer_location_label">Location</string>
+    <string name="prayer_use_gps">Use GPS</string>
+    <string name="prayer_pick_city">Pick city</string>
+    <string name="prayer_city_search_hint">Search city…</string>
+    <string name="prayer_method_label">Calculation method</string>
+    <string name="prayer_madhab_label">Asr juristic school</string>
+    <string name="prayer_madhab_standard">Standard (Shafi\'i)</string>
+    <string name="prayer_madhab_hanafi">Hanafi</string>
+    <string name="prayer_offset_label">Start offset from Adhan</string>
+    <string name="prayer_offset_at_adhan">At Adhan</string>
+    <string name="prayer_jumuah_label">Friday Jumu\'ah duration</string>
+    <string name="prayer_daily_prayers_label">Daily prayers</string>
+    <string name="prayer_start_now">Start</string>
+    <string name="prayer_location_denied">Location permission denied — pick a city below</string>
+    <string name="prayer_location_unavailable">Could not detect location — pick a city below</string>
+</resources>

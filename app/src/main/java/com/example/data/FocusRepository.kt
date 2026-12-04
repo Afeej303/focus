@@ -1,0 +1,262 @@
+package com.example.data
+
+import com.example.prayer.PrayerAsrMadhab
+import com.example.prayer.PrayerCalcMethod
+import com.example.prayer.PrayerName
+import com.example.prayer.PrayerSettings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+class FocusRepository(
+    private val dao: FocusDao,
+    private val prefsStore: FocusPreferencesStore,
+) {
+    private val seedMutex = Mutex()
+
+    val schedules: Flow<List<FocusScheduleEntity>> = dao.getAllSchedules()
+    val allAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getAllAppRules()
+    val permittedAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getPermittedAppRules()
+    val preferences: Flow<FocusPreferences> = prefsStore.preferencesFlow
+    val prayerSettings: Flow<PrayerSettings> = prefsStore.prayerSettingsFlow
+
+    suspend fun ensureSeeded() {
+        seedMutex.withLock {
+            if (dao.getScheduleCount() == 0) {
+                dao.insertSchedules(defaultSchedules())
+            }
+            if (dao.getAppRuleCount() == 0) {
+                dao.insertAppRules(defaultAppRules())
+            }
+        }
+    }
+
+    suspend fun toggleSchedule(schedule: FocusScheduleEntity) {
+        dao.updateSchedule(schedule.copy(isEnabled = !schedule.isEnabled))
+    }
+
+    suspend fun saveSchedule(
+        id: Long = 0,
+        label: String,
+        hour24: Int,
+        minute: Int,
+        durationMinutes: Int,
+        daysMask: String,
+        isEnabled: Boolean = true,
+    ) {
+        val cleanLabel = label.trim().ifEmpty { "Focus Session" }
+        val cleanDays = daysMask.ifBlank { "0,1,2,3,4" }
+        dao.insertSchedule(
+            FocusScheduleEntity(
+                id = id,
+                label = cleanLabel,
+                hour24 = hour24.coerceIn(0, 23),
+                minute = minute.coerceIn(0, 59),
+                durationMinutes = durationMinutes.coerceIn(5, 180),
+                daysMask = cleanDays,
+                isEnabled = isEnabled,
+            )
+        )
+    }
+
+    suspend fun deleteSchedule(id: Long) {
+        dao.deleteScheduleById(id)
+    }
+
+    suspend fun toggleAppPermitted(rule: AllowedAppRuleEntity) {
+        val nextPermitted = !rule.isPermitted
+        val nextMode = if (nextPermitted && rule.permissionMode == "Blocked") {
+            defaultModeForIconKey(rule.iconKey)
+        } else if (!nextPermitted) {
+            "Blocked"
+        } else {
+            rule.permissionMode
+        }
+        dao.updateAppRule(rule.copy(isPermitted = nextPermitted, permissionMode = nextMode))
+    }
+
+    suspend fun cycleAppPermissionMode(rule: AllowedAppRuleEntity) {
+        val modes = listOf("Unrestricted", "Background play", "View only", "Starred contacts")
+        val currentIdx = modes.indexOf(rule.permissionMode)
+        val nextMode = modes[(currentIdx + 1) % modes.size]
+        dao.updateAppRule(rule.copy(isPermitted = true, permissionMode = nextMode))
+    }
+
+    suspend fun setCustomDuration(minutes: Int) {
+        prefsStore.setCustomDurationMinutes(minutes)
+    }
+
+    suspend fun setBlockNotifications(enabled: Boolean) {
+        prefsStore.setBlockNotifications(enabled)
+    }
+
+    suspend fun setDimLockScreen(enabled: Boolean) {
+        prefsStore.setDimLockScreen(enabled)
+    }
+
+    suspend fun setAutoStartSchedules(enabled: Boolean) {
+        prefsStore.setAutoStartSchedules(enabled)
+    }
+
+    suspend fun startSession(
+        title: String,
+        durationMinutes: Int,
+        untilLabel: String,
+    ) {
+        val totalSeconds = durationMinutes * 60
+        prefsStore.setActiveSession(
+            title = title,
+            maxSeconds = totalSeconds,
+            remainingSeconds = totalSeconds,
+            untilLabel = untilLabel,
+        )
+    }
+
+    suspend fun saveRemainingSeconds(remainingSeconds: Int) {
+        prefsStore.setRemainingSeconds(remainingSeconds)
+    }
+
+    suspend fun saveFocusNotes(notes: String) {
+        prefsStore.setFocusNotesText(notes)
+    }
+
+    suspend fun setPrayerFocusEnabled(enabled: Boolean) {
+        prefsStore.setPrayerFocusEnabled(enabled)
+    }
+
+    suspend fun setPrayerLocation(
+        locationName: String,
+        latitude: Double,
+        longitude: Double,
+        suggestedMethod: PrayerCalcMethod? = null,
+    ) {
+        prefsStore.setPrayerLocation(
+            locationName = locationName,
+            latitude = latitude,
+            longitude = longitude,
+            suggestedMethod = suggestedMethod,
+        )
+    }
+
+    suspend fun setPrayerCalcMethod(method: PrayerCalcMethod) {
+        prefsStore.setPrayerCalcMethod(method)
+    }
+
+    suspend fun setPrayerAsrMadhab(madhab: PrayerAsrMadhab) {
+        prefsStore.setPrayerAsrMadhab(madhab)
+    }
+
+    suspend fun setPrayerOffsetMinutes(offsetMinutes: Int) {
+        prefsStore.setPrayerOffsetMinutes(offsetMinutes)
+    }
+
+    suspend fun setJumuahDurationMinutes(minutes: Int) {
+        prefsStore.setJumuahDurationMinutes(minutes)
+    }
+
+    suspend fun setIndividualPrayerEnabled(prayer: PrayerName, enabled: Boolean) {
+        prefsStore.setIndividualPrayerEnabled(prayer, enabled)
+    }
+
+    suspend fun setIndividualPrayerDuration(prayer: PrayerName, minutes: Int) {
+        prefsStore.setIndividualPrayerDuration(prayer, minutes)
+    }
+
+    companion object {
+        fun defaultSchedules(): List<FocusScheduleEntity> = listOf(
+            FocusScheduleEntity(
+                label = "Morning Deep Work",
+                hour24 = 8,
+                minute = 30,
+                durationMinutes = 90,
+                daysMask = "0,1,2,3,4",
+                isEnabled = true,
+            ),
+            FocusScheduleEntity(
+                label = "Afternoon Sprint",
+                hour24 = 13,
+                minute = 30,
+                durationMinutes = 45,
+                daysMask = "0,2,4",
+                isEnabled = true,
+            ),
+            FocusScheduleEntity(
+                label = "Evening Reading",
+                hour24 = 19,
+                minute = 0,
+                durationMinutes = 30,
+                daysMask = "0,1,2,3,4,5,6",
+                isEnabled = false,
+            ),
+        )
+
+        fun defaultAppRules(): List<AllowedAppRuleEntity> = listOf(
+            AllowedAppRuleEntity(
+                appName = "Notes",
+                permissionMode = "Unrestricted",
+                iconKey = "notes",
+                isPermitted = true,
+                isHighlighted = true,
+                sortOrder = 0,
+            ),
+            AllowedAppRuleEntity(
+                appName = "Ambient Audio",
+                permissionMode = "Background play",
+                iconKey = "audio",
+                isPermitted = true,
+                isHighlighted = false,
+                sortOrder = 1,
+            ),
+            AllowedAppRuleEntity(
+                appName = "Calendar",
+                permissionMode = "View only",
+                iconKey = "calendar",
+                isPermitted = true,
+                isHighlighted = false,
+                sortOrder = 2,
+            ),
+            AllowedAppRuleEntity(
+                appName = "Phone",
+                permissionMode = "Starred contacts",
+                iconKey = "phone",
+                isPermitted = true,
+                isHighlighted = false,
+                sortOrder = 3,
+            ),
+            AllowedAppRuleEntity(
+                appName = "Messages",
+                permissionMode = "Blocked",
+                iconKey = "messages",
+                isPermitted = false,
+                isHighlighted = false,
+                sortOrder = 4,
+            ),
+            AllowedAppRuleEntity(
+                appName = "Maps",
+                permissionMode = "Blocked",
+                iconKey = "maps",
+                isPermitted = false,
+                isHighlighted = false,
+                sortOrder = 5,
+            ),
+            AllowedAppRuleEntity(
+                appName = "Camera",
+                permissionMode = "Blocked",
+                iconKey = "camera",
+                isPermitted = false,
+                isHighlighted = false,
+                sortOrder = 6,
+            ),
+        )
+
+        private fun defaultModeForIconKey(iconKey: String): String = when (iconKey) {
+            "notes" -> "Unrestricted"
+            "audio" -> "Background play"
+            "calendar" -> "View only"
+            "phone" -> "Starred contacts"
+            "messages" -> "Urgent contacts"
+            "maps" -> "Navigation only"
+            else -> "Unrestricted"
+        }
+    }
+}

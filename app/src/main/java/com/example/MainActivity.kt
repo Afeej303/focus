@@ -1,0 +1,303 @@
+package com.example
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.service.FocusSessionController
+import com.example.ui.components.PrayerFocusCallbacks
+import com.example.ui.components.VesperBottomDock
+import com.example.ui.navigation.VesperNavRoutes
+import com.example.ui.screens.CustomTimersScreen
+import com.example.ui.screens.FocusRulesScreen
+import com.example.ui.screens.FocusSessionOverlayScreen
+import com.example.ui.screens.SchedulesAndTimersScreen
+import com.example.ui.state.VesperViewModel
+import com.example.ui.theme.VesperFocusTheme
+import com.example.ui.theme.VesperSurface
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(VesperSurface.toArgb()),
+            navigationBarStyle = SystemBarStyle.dark(VesperSurface.toArgb()),
+        )
+        setContent {
+            VesperFocusTheme {
+                VesperFocusApp()
+            }
+        }
+    }
+}
+
+@Composable
+fun VesperFocusApp(
+    viewModel: VesperViewModel = viewModel(),
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val navController = rememberNavController()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route ?: VesperNavRoutes.ROUTE_OVERLAY
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = {},
+    )
+
+    val coarseLocationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            if (granted) {
+                viewModel.detectPrayerLocationFromGps()
+            } else {
+                viewModel.onLocationPermissionDenied()
+            }
+        },
+    )
+
+    val requestCoarseLocationForPrayers: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.detectPrayerLocationFromGps()
+        } else {
+            coarseLocationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+
+    val ensureNotificationPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    val openOverlayPermissionSettings: () -> Unit = {
+        requestOverlayPermission(context)
+    }
+
+    // Refresh overlay permission & restore full-screen lock whenever returning to the app
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshOverlayPermission()
+                FocusSessionController.exitAllowedAppPassThrough()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val isSessionLocked = uiState.timer.isActive
+
+    // When a focus timer or schedule activates, immediately force the Overlay screen to the front
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked && currentRoute != VesperNavRoutes.ROUTE_OVERLAY) {
+            navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
+                popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    // Prevent leaving the app via Back while locked into a focus session
+    BackHandler(enabled = isSessionLocked) {}
+
+    val navigateToTab: (String) -> Unit = { route ->
+        if (!isSessionLocked && currentRoute != route) {
+            navController.navigate(route) {
+                popUpTo(VesperNavRoutes.ROUTE_OVERLAY) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(VesperSurface),
+        containerColor = VesperSurface,
+        contentWindowInsets = WindowInsets.statusBars,
+        bottomBar = {
+            if (!isSessionLocked) {
+                Box(
+                    modifier = Modifier.background(VesperSurface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VesperBottomDock(
+                        currentRoute = currentRoute,
+                        onNavigate = navigateToTab,
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = VesperNavRoutes.ROUTE_OVERLAY,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            enterTransition = { fadeIn() },
+            exitTransition = { fadeOut() },
+        ) {
+            composable(VesperNavRoutes.ROUTE_OVERLAY) {
+                FocusSessionOverlayScreen(
+                    uiState = uiState,
+                    onStartFocus = {
+                        ensureNotificationPermission()
+                        viewModel.startCurrentPreviewSession()
+                    },
+                    onTogglePause = viewModel::togglePause,
+                    onAddFiveMinutes = viewModel::addFiveMinutes,
+                    onResetTimer = viewModel::resetCurrentSession,
+                    onSaveNotes = viewModel::saveFocusNotes,
+                    onSelectAmbientTrack = viewModel::selectAmbientTrack,
+                    onOpenRules = { navigateToTab(VesperNavRoutes.ROUTE_RULES) },
+                    onRequestOverlayPermission = openOverlayPermissionSettings,
+                )
+            }
+
+            composable(VesperNavRoutes.ROUTE_SCHEDULES) {
+                SchedulesAndTimersScreen(
+                    uiState = uiState,
+                    onToggleSchedule = viewModel::toggleSchedule,
+                    onSaveSchedule = viewModel::saveSchedule,
+                    onDeleteSchedule = viewModel::deleteSchedule,
+                    onStartSchedule = { schedule ->
+                        ensureNotificationPermission()
+                        viewModel.startScheduleNow(schedule)
+                        navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
+                            popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    onDurationChange = viewModel::setCustomDuration,
+                    onStartTimer = { minutes ->
+                        ensureNotificationPermission()
+                        viewModel.startCustomTimer(minutes)
+                        navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
+                            popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    prayerCallbacks = PrayerFocusCallbacks(
+                        onToggleEnabled = {
+                            ensureNotificationPermission()
+                            viewModel.togglePrayerFocusEnabled()
+                        },
+                        onRequestGpsLocation = requestCoarseLocationForPrayers,
+                        onSelectCity = viewModel::selectPrayerCity,
+                        onSelectMethod = viewModel::setPrayerCalcMethod,
+                        onSelectMadhab = viewModel::setPrayerAsrMadhab,
+                        onChangeOffset = viewModel::setPrayerOffsetMinutes,
+                        onChangeJumuahDuration = viewModel::setJumuahDurationMinutes,
+                        onTogglePrayer = viewModel::toggleIndividualPrayer,
+                        onChangePrayerDuration = viewModel::setIndividualPrayerDuration,
+                        onStartPrayerNow = { slot ->
+                            ensureNotificationPermission()
+                            viewModel.startPrayerNow(slot)
+                            navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
+                                popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        },
+                        onClearLocationMessage = viewModel::clearPrayerLocationMessage,
+                    ),
+                )
+            }
+
+            composable(VesperNavRoutes.ROUTE_TIMERS) {
+                CustomTimersScreen(
+                    uiState = uiState,
+                    onDurationChange = viewModel::setCustomDuration,
+                    onStartTimer = { minutes ->
+                        ensureNotificationPermission()
+                        viewModel.startCustomTimer(minutes)
+                        navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
+                            popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenOverlay = { navigateToTab(VesperNavRoutes.ROUTE_OVERLAY) },
+                    onSelectAmbientTrack = viewModel::selectAmbientTrack,
+                )
+            }
+
+            composable(VesperNavRoutes.ROUTE_RULES) {
+                FocusRulesScreen(
+                    uiState = uiState,
+                    onToggleBlockNotifications = viewModel::setBlockNotifications,
+                    onToggleDimLockScreen = viewModel::setDimLockScreen,
+                    onToggleAutoStartSchedules = viewModel::setAutoStartSchedules,
+                    onToggleAppPermitted = viewModel::toggleAppPermitted,
+                    onCycleAppMode = viewModel::cycleAppPermissionMode,
+                    onRequestOverlayPermission = openOverlayPermissionSettings,
+                )
+            }
+        }
+    }
+}
+
+private fun requestOverlayPermission(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+        Uri.parse("package:${context.packageName}"),
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+}

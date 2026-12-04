@@ -1,0 +1,6 @@
+{
+  "name": "Vesper Focus",
+  "description": "Neumorphic focus session timer, automated focus schedules, and app allowlist manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
