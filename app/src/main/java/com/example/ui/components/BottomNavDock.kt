@@ -14,11 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timelapse
-import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,28 +56,28 @@ fun VesperBottomDock(
     val destinations = remember {
         listOf(
             DockDestination(
-                route = VesperNavRoutes.ROUTE_OVERLAY,
-                labelRes = R.string.nav_overlay,
+                route = VesperNavRoutes.ROUTE_FOCUS,
+                labelRes = R.string.nav_focus,
                 icon = Icons.Outlined.Timelapse,
-                testTag = "nav_overlay",
+                testTag = "nav_focus",
             ),
             DockDestination(
-                route = VesperNavRoutes.ROUTE_SCHEDULES,
-                labelRes = R.string.nav_schedules,
-                icon = Icons.Outlined.Alarm,
-                testTag = "nav_schedules",
+                route = VesperNavRoutes.ROUTE_PLAN,
+                labelRes = R.string.nav_plan,
+                icon = Icons.Outlined.CalendarMonth,
+                testTag = "nav_plan",
             ),
             DockDestination(
-                route = VesperNavRoutes.ROUTE_TIMERS,
-                labelRes = R.string.nav_timers,
-                icon = Icons.Outlined.Timer,
-                testTag = "nav_timers",
+                route = VesperNavRoutes.ROUTE_APPS,
+                labelRes = R.string.nav_apps,
+                icon = Icons.Outlined.Apps,
+                testTag = "nav_apps",
             ),
             DockDestination(
-                route = VesperNavRoutes.ROUTE_RULES,
-                labelRes = R.string.nav_rules,
-                icon = Icons.Outlined.Tune,
-                testTag = "nav_rules",
+                route = VesperNavRoutes.ROUTE_SETTINGS,
+                labelRes = R.string.nav_settings,
+                icon = Icons.Outlined.Settings,
+                testTag = "nav_settings",
             ),
         )
     }

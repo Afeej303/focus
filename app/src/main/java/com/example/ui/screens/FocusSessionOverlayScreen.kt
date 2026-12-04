@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,14 +33,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -66,6 +71,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AllowedAppRuleEntity
+import com.example.data.AppRuleMode
+import com.example.data.CustomAllowedAppEntity
 import com.example.service.FocusSessionController
 import com.example.ui.components.NeuDepth
 import com.example.ui.components.iconForAppKey
@@ -74,6 +81,7 @@ import com.example.ui.components.neuRaised
 import com.example.ui.state.ActiveTimerState
 import com.example.ui.state.AmbientTrack
 import com.example.ui.state.VesperUiState
+import com.example.ui.theme.VesperError
 import com.example.ui.theme.VesperOnPrimary
 import com.example.ui.theme.VesperOnSurface
 import com.example.ui.theme.VesperOnSurfaceVariant
@@ -89,7 +97,7 @@ import com.example.ui.theme.VesperSurfaceDim
 private sealed interface OverlayDialog {
     data object NotesDrawer : OverlayDialog
     data object AmbientAudioDrawer : OverlayDialog
-    data class AppFallback(val rule: AllowedAppRuleEntity) : OverlayDialog
+    data class AppFallback(val appName: String, val detail: String) : OverlayDialog
 }
 
 @Composable
@@ -99,9 +107,11 @@ fun FocusSessionOverlayScreen(
     isSystemOverlayWindow: Boolean = false,
     isScreenInteractive: Boolean = true,
     onStartFocus: () -> Unit,
+    onSelectDurationMinutes: (Int) -> Unit = {},
     onSaveNotes: (String) -> Unit,
     onSelectAmbientTrack: (AmbientTrack) -> Unit,
     onOpenRules: () -> Unit,
+    onOpenApps: () -> Unit = onOpenRules,
     onRequestOverlayPermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -114,6 +124,17 @@ fun FocusSessionOverlayScreen(
         // Intentionally consumed to enforce strict focus lockdown
     }
 
+    val blockedPackages = remember(uiState.packageRules, uiState.preferences.appBlockingEnabled) {
+        if (!uiState.preferences.appBlockingEnabled) {
+            emptySet()
+        } else {
+            uiState.packageRules
+                .filter { it.mode == AppRuleMode.BLOCKED }
+                .map { it.packageName }
+                .toSet()
+        }
+    }
+
     val handleOpenApp: (AllowedAppRuleEntity) -> Unit = { rule ->
         when (rule.iconKey) {
             "notes" -> activeDialog = OverlayDialog.NotesDrawer
@@ -121,8 +142,29 @@ fun FocusSessionOverlayScreen(
             else -> {
                 val launched = FocusSessionController.openPermittedExternalApp(context, rule)
                 if (!launched) {
-                    activeDialog = OverlayDialog.AppFallback(rule)
+                    activeDialog = OverlayDialog.AppFallback(rule.appName, rule.permissionMode)
                 }
+            }
+        }
+    }
+
+    val handleOpenCustomApp: (CustomAllowedAppEntity) -> Unit = { app ->
+        if (app.packageName in blockedPackages) {
+            activeDialog = OverlayDialog.AppFallback(
+                appName = app.appName,
+                detail = context.getString(R.string.custom_allowlist_blocked_conflict_short),
+            )
+        } else {
+            val launched = FocusSessionController.openCustomAllowedApp(
+                context = context,
+                packageName = app.packageName,
+                appName = app.appName,
+            )
+            if (!launched) {
+                activeDialog = OverlayDialog.AppFallback(
+                    appName = app.appName,
+                    detail = context.getString(R.string.custom_allowlist_custom_badge),
+                )
             }
         }
     }
@@ -152,7 +194,11 @@ fun FocusSessionOverlayScreen(
                     ) {
                         DialSection(
                             timer = uiState.timer,
+                            selectedDurationMinutes = uiState.preferences.customDurationMinutes,
+                            nextWindowLabel = if (!isSystemOverlayWindow) uiState.nextWindowLabel else null,
+                            showQuickDurations = !isLocked && !isSystemOverlayWindow,
                             isScreenInteractive = isScreenInteractive,
+                            onSelectDurationMinutes = onSelectDurationMinutes,
                             onStartFocus = onStartFocus,
                         )
                     }
@@ -178,10 +224,13 @@ fun FocusSessionOverlayScreen(
                         }
                         AllowedAppsSection(
                             permittedApps = uiState.permittedAppRules,
+                            customAllowedApps = uiState.customAllowedApps,
+                            blockedPackages = blockedPackages,
                             isLocked = isLocked,
                             activeAmbientTrack = uiState.activeAmbientTrack,
                             onOpenApp = handleOpenApp,
-                            onOpenRules = onOpenRules,
+                            onOpenCustomApp = handleOpenCustomApp,
+                            onOpenRules = onOpenApps,
                         )
                     }
                 }
@@ -217,35 +266,50 @@ fun FocusSessionOverlayScreen(
                     item(key = "dial_section") {
                         DialSection(
                             timer = uiState.timer,
+                            selectedDurationMinutes = uiState.preferences.customDurationMinutes,
+                            nextWindowLabel = if (!isSystemOverlayWindow) uiState.nextWindowLabel else null,
+                            showQuickDurations = !isLocked && !isSystemOverlayWindow,
                             isScreenInteractive = isScreenInteractive,
+                            onSelectDurationMinutes = onSelectDurationMinutes,
                             onStartFocus = onStartFocus,
                         )
                     }
 
                     item(key = "allowed_apps_header") {
                         AllowedAppsHeader(
-                            permittedCount = uiState.permittedAppRules.size,
+                            permittedCount = uiState.permittedAppRules.size + uiState.customAllowedApps.size,
                             isLocked = isLocked,
                         )
                     }
 
-                    if (uiState.permittedAppRules.isEmpty()) {
+                    if (uiState.permittedAppRules.isEmpty() && uiState.customAllowedApps.isEmpty()) {
                         item(key = "allowed_apps_empty") {
                             EmptyAllowedAppsCard(
                                 canManageRules = !isLocked && !isSystemOverlayWindow,
-                                onOpenRules = onOpenRules,
+                                onOpenRules = onOpenApps,
                             )
                         }
                     } else {
                         items(
                             items = uiState.permittedAppRules,
-                            key = { it.id },
+                            key = { "builtin_${it.id}" },
                         ) { rule ->
                             AllowedAppRow(
                                 rule = rule,
                                 isLocked = isLocked,
                                 isAudioPlaying = rule.iconKey == "audio" && uiState.activeAmbientTrack != AmbientTrack.NONE,
                                 onClick = { handleOpenApp(rule) },
+                            )
+                        }
+                        items(
+                            items = uiState.customAllowedApps,
+                            key = { "custom_${it.packageName}" },
+                        ) { customApp ->
+                            CustomOverlayAllowedAppRow(
+                                app = customApp,
+                                isBlockedConflict = customApp.packageName in blockedPackages,
+                                isLocked = isLocked,
+                                onClick = { handleOpenCustomApp(customApp) },
                             )
                         }
                     }
@@ -272,8 +336,10 @@ fun FocusSessionOverlayScreen(
                 )
             }
             is OverlayDialog.AppFallback -> {
+                val fallback = activeDialog as OverlayDialog.AppFallback
                 AppLaunchFallbackDialog(
-                    rule = (activeDialog as OverlayDialog.AppFallback).rule,
+                    appName = fallback.appName,
+                    detail = fallback.detail,
                     onDismiss = { activeDialog = null },
                 )
             }
@@ -440,12 +506,18 @@ private fun AntiBypassHintBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DialSection(
     timer: ActiveTimerState,
+    selectedDurationMinutes: Int,
+    nextWindowLabel: String?,
+    showQuickDurations: Boolean,
     isScreenInteractive: Boolean,
+    onSelectDurationMinutes: (Int) -> Unit,
     onStartFocus: () -> Unit,
 ) {
+    val quickDurations = remember { listOf(15, 25, 45, 60, 90) }
     val targetSweep = 360f * timer.progressFraction
     val animatedSweep = if (isScreenInteractive) {
         animateFloatAsState(
@@ -470,7 +542,7 @@ private fun DialSection(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = timer.sessionTitle,
@@ -504,10 +576,34 @@ private fun DialSection(
                         color = VesperPrimary,
                     )
                 }
+            } else if (!nextWindowLabel.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .testTag("next_window_pill")
+                        .neuPressed(
+                            cornerRadius = 999.dp,
+                            backgroundColor = VesperSurfaceContainerLow,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        tint = VesperPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = nextWindowLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VesperOnSurfaceVariant,
+                    )
+                }
             }
         }
 
-        // 224.dp circular neumorphic dial matching Focus_Session_Overlay.html
+        // 224.dp circular neumorphic dial
         Box(
             modifier = Modifier
                 .size(224.dp)
@@ -584,6 +680,54 @@ private fun DialSection(
             }
         }
 
+        // Quick duration chips when idle
+        if (showQuickDurations) {
+            val previewMinutes = ((timer.remainingSeconds + 59) / 60).coerceAtLeast(1)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quickDurations.forEach { mins ->
+                    val selected = previewMinutes == mins || selectedDurationMinutes == mins && previewMinutes == selectedDurationMinutes
+                    Box(
+                        modifier = Modifier
+                            .testTag("focus_duration_chip_$mins")
+                            .minimumInteractiveComponentSize()
+                            .then(
+                                if (selected) {
+                                    Modifier.neuPressed(
+                                        cornerRadius = 999.dp,
+                                        backgroundColor = VesperSurfaceContainerLow,
+                                    )
+                                } else {
+                                    Modifier.neuRaised(
+                                        cornerRadius = 999.dp,
+                                        backgroundColor = VesperSurfaceContainer,
+                                        depth = NeuDepth.RaisedSmall,
+                                    )
+                                }
+                            )
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(color = VesperPrimary),
+                                role = Role.Button,
+                                onClick = { onSelectDurationMinutes(mins) },
+                            )
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "${mins}m",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) VesperPrimary else VesperOnSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
         // Tactile Session Controls Row
         if (!timer.isActive) {
             Row(
@@ -651,17 +795,23 @@ private fun AllowedAppsHeader(
 @Composable
 private fun AllowedAppsSection(
     permittedApps: List<AllowedAppRuleEntity>,
+    customAllowedApps: List<CustomAllowedAppEntity>,
+    blockedPackages: Set<String>,
     isLocked: Boolean,
     activeAmbientTrack: AmbientTrack,
     onOpenApp: (AllowedAppRuleEntity) -> Unit,
+    onOpenCustomApp: (CustomAllowedAppEntity) -> Unit,
     onOpenRules: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AllowedAppsHeader(permittedCount = permittedApps.size, isLocked = isLocked)
-        if (permittedApps.isEmpty()) {
+        AllowedAppsHeader(
+            permittedCount = permittedApps.size + customAllowedApps.size,
+            isLocked = isLocked,
+        )
+        if (permittedApps.isEmpty() && customAllowedApps.isEmpty()) {
             EmptyAllowedAppsCard(canManageRules = !isLocked, onOpenRules = onOpenRules)
         } else {
             permittedApps.forEach { rule ->
@@ -672,7 +822,98 @@ private fun AllowedAppsSection(
                     onClick = { onOpenApp(rule) },
                 )
             }
+            customAllowedApps.forEach { customApp ->
+                CustomOverlayAllowedAppRow(
+                    app = customApp,
+                    isBlockedConflict = customApp.packageName in blockedPackages,
+                    isLocked = isLocked,
+                    onClick = { onOpenCustomApp(customApp) },
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun CustomOverlayAllowedAppRow(
+    app: CustomAllowedAppEntity,
+    isBlockedConflict: Boolean,
+    isLocked: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("allowed_custom_app_row_${app.packageName}")
+            .neuRaised(
+                cornerRadius = 20.dp,
+                backgroundColor = VesperSurfaceContainer,
+                depth = NeuDepth.RaisedSmall,
+            )
+            .clip(shape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(color = VesperPrimary),
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .neuPressed(
+                        cornerRadius = 8.dp,
+                        backgroundColor = VesperSurfaceContainerLow,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isBlockedConflict) Icons.Outlined.WarningAmber else Icons.Filled.Apps,
+                    contentDescription = app.appName,
+                    tint = when {
+                        isBlockedConflict -> VesperError
+                        isLocked -> VesperPrimary
+                        else -> VesperOnSurface
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Column {
+                Text(
+                    text = app.appName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VesperOnSurface,
+                )
+                Text(
+                    text = stringResource(
+                        if (isBlockedConflict) R.string.custom_allowlist_blocked_conflict_short
+                        else R.string.custom_allowlist_custom_badge,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isBlockedConflict) VesperError else VesperOnSurfaceVariant,
+                )
+            }
+        }
+
+        Text(
+            text = stringResource(
+                if (isBlockedConflict) R.string.app_rules_mode_blocked
+                else R.string.overlay_open_action,
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isBlockedConflict) VesperError else VesperPrimary,
+            modifier = Modifier.padding(start = 8.dp),
+        )
     }
 }
 
@@ -1065,7 +1306,8 @@ private fun AmbientAudioDialog(
 
 @Composable
 private fun AppLaunchFallbackDialog(
-    rule: AllowedAppRuleEntity,
+    appName: String,
+    detail: String,
     onDismiss: () -> Unit,
 ) {
     SafeBackHandler(enabled = true, onBack = onDismiss)
@@ -1105,7 +1347,7 @@ private fun AppLaunchFallbackDialog(
                 color = VesperOnSurface,
             )
             Text(
-                text = stringResource(R.string.app_launch_fallback_body, rule.appName, rule.permissionMode),
+                text = stringResource(R.string.app_launch_fallback_body, appName, detail),
                 style = MaterialTheme.typography.bodyMedium,
                 color = VesperOnSurfaceVariant,
             )

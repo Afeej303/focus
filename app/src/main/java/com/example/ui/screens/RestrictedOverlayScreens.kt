@@ -39,7 +39,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AppRuleMode
-import com.example.data.PendingAppRuleChange
 import com.example.service.AppBlockNotice
 import com.example.ui.components.NeuDepth
 import com.example.ui.components.neuPressed
@@ -204,8 +203,6 @@ fun AutoTimeRestrictedScreen(
 @Composable
 fun AppRuleBlockedScreen(
     notice: AppBlockNotice,
-    pendingChange: PendingAppRuleChange?,
-    effectiveNowMillis: Long,
     onReturnToVesper: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -299,30 +296,6 @@ fun AppRuleBlockedScreen(
                 textAlign = TextAlign.Center,
             )
 
-            if (pendingChange != null) {
-                val remainingLabel = formatPendingRemaining(
-                    effectiveAtMillis = pendingChange.effectiveAtMillis,
-                    nowMillis = effectiveNowMillis,
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .neuPressed(
-                            cornerRadius = 18.dp,
-                            backgroundColor = VesperSurfaceContainerLow,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.app_rules_pending_effective_in, remainingLabel),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VesperPrimary,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(6.dp))
 
             Box(
@@ -352,21 +325,5 @@ fun AppRuleBlockedScreen(
                 )
             }
         }
-    }
-}
-
-internal fun formatPendingRemaining(
-    effectiveAtMillis: Long,
-    nowMillis: Long,
-): String {
-    val diffMs = (effectiveAtMillis - nowMillis).coerceAtLeast(0L)
-    val totalMinutes = ((diffMs + 59_999L) / 60_000L).toInt()
-    val hours = totalMinutes / 60
-    val minutes = totalMinutes % 60
-    return when {
-        hours > 0 && minutes > 0 -> "${hours}h ${minutes}m"
-        hours > 0 -> "${hours}h"
-        minutes > 0 -> "${minutes}m"
-        else -> "<1m"
     }
 }

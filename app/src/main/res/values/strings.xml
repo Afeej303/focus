@@ -2,10 +2,10 @@
     <string name="app_name">Vesper Focus</string>
 
     <!-- Navigation Dock -->
-    <string name="nav_overlay">Overlay</string>
-    <string name="nav_schedules">Schedules</string>
-    <string name="nav_timers">Timers</string>
-    <string name="nav_rules">Rules</string>
+    <string name="nav_focus">Focus</string>
+    <string name="nav_plan">Plan</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_settings">Settings</string>
 
     <!-- Focus Session Overlay -->
     <string name="overlay_default_title">Deep Work</string>
@@ -145,18 +145,20 @@
     <!-- Fail-Closed Auto Time Screen -->
     <string name="auto_time_restricted_badge">Restricted state · Fail-closed</string>
     <string name="auto_time_restricted_title">Automatic date &amp; time must be on</string>
-    <string name="auto_time_restricted_body">Automatic date and time is currently turned off. Vesper Focus requires network time so focus windows, daily app limits, and 24-hour rule delays remain accurate.</string>
+    <string name="auto_time_restricted_body">Automatic date and time is currently turned off. Vesper Focus requires network time so focus windows, daily app limits, and Time Lock remain accurate.</string>
     <string name="auto_time_restricted_allowed_note">Only Android Settings, SystemUI, Phone, Emergency Calls, and Vesper Focus are available until Automatic date &amp; time is enabled.</string>
     <string name="auto_time_open_settings_cta">Open Date &amp; Time Settings</string>
 
     <!-- Per-App Blocking & Daily Limits -->
+    <string name="app_blocking_switch_title">App blocking</string>
+    <string name="app_blocking_switch_desc">Enforce per-app blocks and daily limits (focus windows always enforce)</string>
     <string name="app_rules_title">App blocks &amp; daily limits</string>
     <string name="app_rules_subtitle">Block distracting apps or cap daily usage</string>
     <string name="app_rules_back_cd">Back to rules</string>
     <string name="rules_app_rules_manage_cta">Manage</string>
     <string name="rules_app_rules_summary_empty">Block installed apps or set daily time limits</string>
     <string name="rules_app_rules_summary_active">%1$d app rule(s) active</string>
-    <string name="rules_app_rules_summary_with_pending">%1$d active · %2$d pending 24h change(s)</string>
+    <string name="rules_app_rules_summary_paused">%1$d rule(s) paused (App blocking off)</string>
     <string name="app_rules_usage_access_note">Required to compute today\'s foreground time from Usage Access</string>
     <string name="app_rules_accessibility_note">Required for instant kickback on blocked and daily-limited apps</string>
     <string name="app_rules_pending_section">Pending changes (24h delay)</string>
@@ -181,11 +183,46 @@
     <string name="app_rules_edit_cta">Edit</string>
     <string name="app_rules_decrease_limit_cd">Decrease daily limit</string>
     <string name="app_rules_increase_limit_cd">Increase daily limit</string>
-    <string name="app_rules_tightening_immediate_notice">Tightening applies immediately.</string>
-    <string name="app_rules_tightening_cancels_pending">Applies immediately and cancels the pending change (%1$s left).</string>
-    <string name="app_rules_loosening_delay_notice">Loosening takes effect after 24 hours. The current restriction remains active until then.</string>
+    <string name="app_rules_tightening_immediate_notice">Tightening applies immediately while Time Lock is active.</string>
+    <string name="app_rules_time_lock_loosening_blocked">Loosening is blocked while Time Lock is active.</string>
     <string name="app_rules_apply_now_cta">Apply now</string>
-    <string name="app_rules_schedule_24h_cta">Schedule (24h)</string>
+
+    <!-- Opt-in Time Lock (1–90 days) -->
+    <string name="time_lock_title">Time Lock</string>
+    <string name="time_lock_off_badge">Off</string>
+    <string name="time_lock_inactive_subtitle">Optional commitment lock (1–90 days) to prevent loosening rules</string>
+    <string name="time_lock_active_subtitle">Active · %1$s left · %2$s</string>
+    <string name="time_lock_active_policy_note">Tightening applies immediately. Loosening rules, schedules, or app blocking is locked.</string>
+    <string name="time_lock_enable_cta">Enable</string>
+    <string name="time_lock_extend_cta">Extend lock</string>
+    <string name="time_lock_early_unlock_cta">Early unlock</string>
+    <string name="time_lock_setup_title">Enable Time Lock</string>
+    <string name="time_lock_setup_subtitle">Lock loosening actions for 1 to 90 days</string>
+    <string name="time_lock_duration_label">Lock duration</string>
+    <string name="time_lock_days_value">%1$d days</string>
+    <string name="time_lock_decrease_days_cd">Decrease lock duration</string>
+    <string name="time_lock_increase_days_cd">Increase lock duration</string>
+    <string name="time_lock_mode_password">Password</string>
+    <string name="time_lock_mode_no_early_unlock">No early unlock</string>
+    <string name="time_lock_password_hint">Enter unlock password</string>
+    <string name="time_lock_confirm_password_hint">Confirm password</string>
+    <string name="time_lock_password_lockout_note">After 5 wrong attempts, unlock locks out for 1 hour (doubling up to 24h).</string>
+    <string name="time_lock_no_early_unlock_warning">Strict mode: there is NO early unlock for %1$d day(s). You can still tighten rules or extend the lock.</string>
+    <string name="time_lock_password_too_short">Password must be at least %1$d characters.</string>
+    <string name="time_lock_password_mismatch">Passwords do not match.</string>
+    <string name="time_lock_activate_cta">Lock now</string>
+    <string name="time_lock_extend_title">Extend Time Lock</string>
+    <string name="time_lock_extend_confirm_cta">Add +%1$dd</string>
+    <string name="time_lock_early_unlock_title">Unlock Time Lock</string>
+    <string name="time_lock_enter_password_hint">Password</string>
+    <string name="time_lock_unlock_cta">Unlock</string>
+    <string name="time_lock_locked_cta">Locked</string>
+    <string name="time_lock_locked_cd">Locked by Time Lock</string>
+    <string name="time_lock_loosening_blocked">Blocked by Time Lock (%1$s remaining). Tightening changes still apply immediately.</string>
+    <string name="time_lock_no_early_unlock_error">Early unlock is disabled for this Time Lock.</string>
+    <string name="time_lock_locked_out_error">Too many wrong attempts. Try again in %1$s.</string>
+    <string name="time_lock_lockout_triggered_error">Wrong password. Unlock locked out for %1$s.</string>
+    <string name="time_lock_wrong_password_attempts_left">Wrong password. %1$d attempt(s) left before 1h lockout.</string>
 
     <!-- App Rule Block Screen (no extend or snooze) -->
     <string name="app_block_blocked_badge">App blocked</string>
@@ -193,4 +230,46 @@
     <string name="app_block_blocked_body">This app is blocked by your Vesper Focus app rules.</string>
     <string name="app_block_daily_limit_body">You have used %1$dm of your %2$dm daily allowance today. Access resets at midnight.</string>
     <string name="app_block_return_cta">Return to Vesper Focus</string>
+
+    <!-- Degraded Mode Notification -->
+    <string name="degraded_guard_channel_name">Focus Guard Status</string>
+    <string name="degraded_guard_notification_title">Guard is off</string>
+    <string name="degraded_guard_notification_body">Accessibility Guard is disabled. Using fallback app rule checks while the screen is on. Tap to re-enable.</string>
+
+    <!-- Custom Focus Allowlist Apps -->
+    <string name="custom_allowlist_add_cta">Add app</string>
+    <string name="custom_allowlist_remove_cta">Remove</string>
+    <string name="custom_allowlist_custom_badge">Custom allowed app</string>
+    <string name="custom_allowlist_blocked_conflict_short">Overridden by Blocked app rule</string>
+    <string name="custom_allowlist_picker_title">Allow an app during focus</string>
+    <string name="custom_allowlist_picker_subtitle">Pick an installed app to add to your focus allowlist</string>
+    <string name="custom_allowlist_confirm_title">Confirm allowed app</string>
+    <string name="custom_allowlist_confirm_body">%1$s will remain accessible during active focus sessions. You can remove it anytime.</string>
+    <string name="custom_allowlist_blocked_conflict_warning">Heads up: %1$s currently has a Blocked app rule. While App blocking is on, the Blocked rule wins over the focus allowlist.</string>
+    <string name="custom_allowlist_blocked_conflict_paused_warning">Note: %1$s has a Blocked app rule. It will stay blocked whenever App blocking is turned on.</string>
+    <string name="custom_allowlist_time_lock_notice">Time Lock is active: adding apps to the focus allowlist is locked until Time Lock ends.</string>
+    <string name="custom_allowlist_back_cta">Back</string>
+    <string name="custom_allowlist_confirm_cta">Add to allowlist</string>
+
+    <!-- 4-Tab Restructure Strings -->
+    <string name="focus_next_window_label">Next: %1$s · %2$s</string>
+    <string name="plan_title">Plan</string>
+    <string name="plan_subtitle">Schedules &amp; prayer focus windows</string>
+    <string name="apps_tab_title">Apps</string>
+    <string name="apps_tab_subtitle">App blocks, daily limits &amp; focus allowlist</string>
+    <string name="apps_tab_focus_allowlist_title">Focus allowlist</string>
+    <string name="apps_tab_focus_allowlist_subtitle">Apps allowed while a focus session is active</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Setup, Time Lock &amp; focus preferences</string>
+    <string name="settings_setup_section">Setup checklist</string>
+    <string name="settings_auto_time_granted">Network date &amp; time synced</string>
+    <string name="settings_prayer_tz_section">Prayer &amp; timezone</string>
+    <string name="settings_pinned_tz_title">Pinned timezone</string>
+    <string name="settings_pinned_tz_desc">%1$s · Fixed so timezone changes cannot shift windows</string>
+    <string name="settings_prayer_summary_title">Prayer location &amp; method</string>
+    <string name="settings_prayer_summary_desc">%1$s · %2$s</string>
+    <string name="settings_configure_cta">Configure</string>
+    <string name="settings_preferences_section">Focus preferences</string>
 </resources>
+
+

@@ -17,11 +17,16 @@ class FocusRepository(
     val schedules: Flow<List<FocusScheduleEntity>> = dao.getAllSchedules()
     val allAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getAllAppRules()
     val permittedAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getPermittedAppRules()
+    val customAllowedApps: Flow<List<CustomAllowedAppEntity>> = dao.getAllCustomAllowedApps()
     val packageRules: Flow<List<AppRule>> = dao.getAllPackageRules()
-    val pendingAppRuleChanges: Flow<List<PendingAppRuleChange>> = dao.getAllPendingAppRuleChanges()
     val preferences: Flow<FocusPreferences> = prefsStore.preferencesFlow
+    val timeLockState: Flow<com.example.service.TimeLockState> = prefsStore.timeLockFlow
     val manualWindow: Flow<com.example.service.PersistedManualWindow> = prefsStore.manualWindowFlow
     val prayerSettings: Flow<PrayerSettings> = prefsStore.prayerSettingsFlow
+
+    suspend fun saveTimeLockState(state: com.example.service.TimeLockState) {
+        prefsStore.saveTimeLockState(state)
+    }
 
     suspend fun saveManualWindow(window: com.example.service.PersistedManualWindow) {
         prefsStore.saveManualWindow(window)
@@ -91,80 +96,48 @@ class FocusRepository(
         dao.updateAppRule(rule.copy(isPermitted = true, permissionMode = nextMode))
     }
 
+    suspend fun addCustomAllowedApp(
+        packageName: String,
+        appName: String,
+        addedAtMillis: Long,
+    ) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isBlank()) return
+        val cleanName = appName.trim().ifBlank { cleanPkg }
+        dao.upsertCustomAllowedApp(
+            CustomAllowedAppEntity(
+                packageName = cleanPkg,
+                appName = cleanName,
+                addedAtMillis = addedAtMillis,
+            ),
+        )
+    }
+
+    suspend fun removeCustomAllowedApp(packageName: String) {
+        dao.deleteCustomAllowedApp(packageName)
+    }
+
     /**
-     * Applies any due 24-hour loosening changes first, then evaluates whether the requested
-     * change for [packageName] is tightening (applied immediately) or loosening (stored as a
-     * pending change effective after 24 hours).
+     * Persists a per-app rule change immediately (callers enforce Time Lock before loosening).
      */
-    suspend fun requestAppRuleChange(
+    suspend fun applyAppRuleChange(
         packageName: String,
         proposedMode: AppRuleMode?,
         proposedLimitMinutes: Int?,
-        effectiveNowMillis: Long,
-    ): com.example.service.AppRuleChangeResolution {
-        applyDuePendingAppRuleChanges(effectiveNowMillis)
-        val existing = dao.getPackageRule(packageName)
-        val resolution = com.example.service.AppRulePolicyEngine.resolveRuleChange(
+    ) {
+        val normalized = com.example.service.AppRulePolicyEngine.normalizeRule(
             packageName = packageName,
-            existing = existing,
-            proposedMode = proposedMode,
-            proposedLimitMinutes = proposedLimitMinutes,
-            effectiveNowMillis = effectiveNowMillis,
+            mode = proposedMode,
+            limitMinutes = proposedLimitMinutes,
         )
-        when (resolution) {
-            is com.example.service.AppRuleChangeResolution.ApplyImmediately -> {
-                if (resolution.updatedRule == null) {
-                    dao.deletePackageRule(packageName)
-                } else {
-                    dao.upsertPackageRule(resolution.updatedRule)
-                }
-                if (resolution.cancelPendingForPackage) {
-                    dao.deletePendingAppRuleChange(packageName)
-                }
-            }
-            is com.example.service.AppRuleChangeResolution.SchedulePendingLoosening -> {
-                dao.upsertPendingAppRuleChange(resolution.pendingChange)
-            }
+        if (normalized == null) {
+            dao.deletePackageRule(packageName)
+        } else {
+            dao.upsertPackageRule(normalized)
         }
-        return resolution
     }
 
-    /** Canceling a pending loosening keeps the stricter current rule active immediately. */
-    suspend fun cancelPendingAppRuleChange(packageName: String) {
-        dao.deletePendingAppRuleChange(packageName)
-    }
-
-    /** Applies any pending loosening changes whose effective timestamp has elapsed. */
-    suspend fun applyDuePendingAppRuleChanges(effectiveNowMillis: Long): Boolean {
-        val pending = dao.getAllPendingAppRuleChangesOnce()
-        if (pending.isEmpty()) return false
-        val currentRules = dao.getAllPackageRulesOnce()
-        val result = com.example.service.AppRulePolicyEngine.applyDuePendingChanges(
-            currentRules = currentRules,
-            pendingChanges = pending,
-            effectiveNowMillis = effectiveNowMillis,
-        )
-        if (result.appliedChanges.isEmpty()) return false
-        for (applied in result.appliedChanges) {
-            if (applied.isRemoval || applied.targetMode == null) {
-                dao.deletePackageRule(applied.packageName)
-            } else {
-                val limit = (applied.targetLimitMinutes ?: 30).coerceIn(
-                    com.example.service.AppRulePolicyEngine.MIN_LIMIT_MINUTES,
-                    com.example.service.AppRulePolicyEngine.MAX_LIMIT_MINUTES,
-                )
-                dao.upsertPackageRule(
-                    AppRule(
-                        packageName = applied.packageName,
-                        mode = applied.targetMode,
-                        limitMinutes = if (applied.targetMode == AppRuleMode.BLOCKED) 0 else limit,
-                    ),
-                )
-            }
-            dao.deletePendingAppRuleChange(applied.packageName)
-        }
-        return true
-    }
+    suspend fun getPackageRule(packageName: String): AppRule? = dao.getPackageRule(packageName)
 
     suspend fun setCustomDuration(minutes: Int) {
         prefsStore.setCustomDurationMinutes(minutes)
@@ -182,8 +155,8 @@ class FocusRepository(
         prefsStore.setAutoStartSchedules(enabled)
     }
 
-    suspend fun setAntiBypassGuardEnabled(enabled: Boolean) {
-        prefsStore.setAntiBypassGuardEnabled(enabled)
+    suspend fun setAppBlockingEnabled(enabled: Boolean) {
+        prefsStore.setAppBlockingEnabled(enabled)
     }
 
     suspend fun startSession(

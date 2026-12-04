@@ -2,7 +2,6 @@ package com.example.service
 
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
-import com.example.data.PendingAppRuleChange
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -23,31 +22,11 @@ data class UsageEventSample(
     val className: String = "",
 )
 
-sealed class AppRuleChangeResolution {
-    data class ApplyImmediately(
-        val updatedRule: AppRule?,
-        val cancelPendingForPackage: Boolean = true,
-    ) : AppRuleChangeResolution()
-
-    data class SchedulePendingLoosening(
-        val pendingChange: PendingAppRuleChange,
-    ) : AppRuleChangeResolution()
-}
-
-data class DuePendingApplyResult(
-    val rules: List<AppRule>,
-    val remainingPending: List<PendingAppRuleChange>,
-    val appliedChanges: List<PendingAppRuleChange>,
-)
-
 /**
  * Pure policy engine for per-app blocking rules, daily usage limit math, and
- * 24-hour loosening delay enforcement.
+ * tightening vs loosening classification (used with Time Lock).
  */
 object AppRulePolicyEngine {
-
-    /** All loosening changes wait 24 hours before taking effect. */
-    const val LOOSENING_DELAY_MILLIS: Long = 24L * 60L * 60L * 1_000L
 
     const val MIN_LIMIT_MINUTES: Int = 1
     const val MAX_LIMIT_MINUTES: Int = 24 * 60
@@ -74,13 +53,6 @@ object AppRulePolicyEngine {
      * Computes foreground time in milliseconds accumulated by [targetPackage] between
      * [midnightMillis] and [effectiveNowMillis] strictly from usage events (never from
      * internal counters).
-     *
-     * Handles:
-     * - Multiple open/close sessions during the day
-     * - An app currently open in the foreground (accumulates up to [effectiveNowMillis])
-     * - An app already open across local midnight (first event since midnight is BACKGROUND)
-     * - Multi-activity transitions within the same package (via [UsageEventSample.className])
-     * - Screen off / shutdown events terminating an open foreground interval
      */
     fun computeForegroundUsageMillis(
         targetPackage: String,
@@ -171,12 +143,12 @@ object AppRulePolicyEngine {
      * Classifies a requested rule change from [existing] to [proposed] (where `null` means
      * removing the rule / unrestricted).
      *
-     * Loosening (returns `true`):
+     * Loosening (returns `true` — blocked while Time Lock is active):
      * - Removing an existing rule
      * - Switching [AppRuleMode.BLOCKED] to [AppRuleMode.DAILY_LIMIT]
      * - Raising [AppRule.limitMinutes] on a [AppRuleMode.DAILY_LIMIT] rule
      *
-     * Tightening or equal (returns `false`):
+     * Tightening or equal (returns `false` — applies immediately):
      * - Adding a new rule where none existed
      * - Switching [AppRuleMode.DAILY_LIMIT] to [AppRuleMode.BLOCKED]
      * - Lowering [AppRule.limitMinutes] on a [AppRuleMode.DAILY_LIMIT] rule
@@ -197,91 +169,17 @@ object AppRulePolicyEngine {
         }
     }
 
-    /**
-     * Resolves a user's requested rule edit using the anchor-corrected [effectiveNowMillis].
-     * Tightening applies immediately; loosening produces a [PendingAppRuleChange] effective
-     * after [delayMillis] (24 hours by default).
-     */
-    fun resolveRuleChange(
+    fun normalizeRule(
         packageName: String,
-        existing: AppRule?,
-        proposedMode: AppRuleMode?,
-        proposedLimitMinutes: Int?,
-        effectiveNowMillis: Long,
-        delayMillis: Long = LOOSENING_DELAY_MILLIS,
-    ): AppRuleChangeResolution {
-        val normalizedProposed = proposedMode?.let { mode ->
-            val cleanLimit = (proposedLimitMinutes ?: 30).coerceIn(MIN_LIMIT_MINUTES, MAX_LIMIT_MINUTES)
-            AppRule(
-                packageName = packageName,
-                mode = mode,
-                limitMinutes = if (mode == AppRuleMode.BLOCKED) 0 else cleanLimit,
-            )
-        }
-
-        if (isLooseningChange(existing, normalizedProposed)) {
-            return AppRuleChangeResolution.SchedulePendingLoosening(
-                PendingAppRuleChange(
-                    packageName = packageName,
-                    isRemoval = normalizedProposed == null,
-                    targetMode = normalizedProposed?.mode,
-                    targetLimitMinutes = normalizedProposed?.limitMinutes,
-                    requestedAtMillis = effectiveNowMillis,
-                    effectiveAtMillis = effectiveNowMillis + delayMillis,
-                ),
-            )
-        }
-
-        return AppRuleChangeResolution.ApplyImmediately(
-            updatedRule = normalizedProposed,
-            cancelPendingForPackage = true,
-        )
-    }
-
-    /**
-     * Applies all [pendingChanges] whose [PendingAppRuleChange.effectiveAtMillis] has been
-     * reached according to the anchor-corrected [effectiveNowMillis].
-     */
-    fun applyDuePendingChanges(
-        currentRules: List<AppRule>,
-        pendingChanges: List<PendingAppRuleChange>,
-        effectiveNowMillis: Long,
-    ): DuePendingApplyResult {
-        if (pendingChanges.isEmpty()) {
-            return DuePendingApplyResult(
-                rules = currentRules,
-                remainingPending = emptyList(),
-                appliedChanges = emptyList(),
-            )
-        }
-
-        val ruleMap = currentRules.associateBy { it.packageName }.toMutableMap()
-        val remaining = mutableListOf<PendingAppRuleChange>()
-        val applied = mutableListOf<PendingAppRuleChange>()
-
-        for (change in pendingChanges) {
-            if (effectiveNowMillis >= change.effectiveAtMillis) {
-                if (change.isRemoval || change.targetMode == null) {
-                    ruleMap.remove(change.packageName)
-                } else {
-                    val limit = (change.targetLimitMinutes ?: 30)
-                        .coerceIn(MIN_LIMIT_MINUTES, MAX_LIMIT_MINUTES)
-                    ruleMap[change.packageName] = AppRule(
-                        packageName = change.packageName,
-                        mode = change.targetMode,
-                        limitMinutes = if (change.targetMode == AppRuleMode.BLOCKED) 0 else limit,
-                    )
-                }
-                applied.add(change)
-            } else {
-                remaining.add(change)
-            }
-        }
-
-        return DuePendingApplyResult(
-            rules = ruleMap.values.sortedBy { it.packageName },
-            remainingPending = remaining.sortedBy { it.effectiveAtMillis },
-            appliedChanges = applied,
+        mode: AppRuleMode?,
+        limitMinutes: Int?,
+    ): AppRule? {
+        if (mode == null) return null
+        val cleanLimit = (limitMinutes ?: 30).coerceIn(MIN_LIMIT_MINUTES, MAX_LIMIT_MINUTES)
+        return AppRule(
+            packageName = packageName,
+            mode = mode,
+            limitMinutes = if (mode == AppRuleMode.BLOCKED) 0 else cleanLimit,
         )
     }
 }

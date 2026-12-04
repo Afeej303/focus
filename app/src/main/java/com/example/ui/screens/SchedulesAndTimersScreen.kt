@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.AlarmOff
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.Icon
@@ -53,11 +54,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.FocusScheduleEntity
-import com.example.ui.components.CustomFocusTimersSection
 import com.example.ui.components.NeuDepth
 import com.example.ui.components.PrayerFocusCallbacks
 import com.example.ui.components.PrayerFocusCard
 import com.example.ui.components.PrayerSettingsModal
+import com.example.ui.components.TimeLockNoticeBanner
 import com.example.ui.components.VesperToggleSwitch
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
@@ -82,8 +83,7 @@ fun SchedulesAndTimersScreen(
     onSaveSchedule: (id: Long, label: String, hour24: Int, minute: Int, durationMinutes: Int, daysMask: String, isEnabled: Boolean) -> Unit,
     onDeleteSchedule: (Long) -> Unit,
     onStartSchedule: (FocusScheduleEntity) -> Unit,
-    onDurationChange: (Int) -> Unit,
-    onStartTimer: (Int) -> Unit,
+    onDismissTimeLockNotice: () -> Unit = {},
     prayerCallbacks: PrayerFocusCallbacks = PrayerFocusCallbacks(),
     modifier: Modifier = Modifier,
 ) {
@@ -103,7 +103,7 @@ fun SchedulesAndTimersScreen(
                     .fillMaxSize()
                     .widthIn(max = 960.dp)
                     .padding(horizontal = 32.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 SchedulesHeader(
                     onAddClick = {
@@ -111,23 +111,34 @@ fun SchedulesAndTimersScreen(
                         showModal = true
                     },
                 )
+                if (uiState.timeLockNotice != null) {
+                    TimeLockNoticeBanner(
+                        message = uiState.timeLockNotice,
+                        onDismiss = onDismissTimeLockNotice,
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(28.dp),
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        PrayerFocusCard(
+                            settings = uiState.prayerSettings,
+                            slots = uiState.prayerSlots,
+                            onToggleEnabled = prayerCallbacks.onToggleEnabled,
+                            onOpenSettings = { showPrayerSettingsModal = true },
+                        )
+                    }
+
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        item(key = "prayer_focus_card") {
-                            PrayerFocusCard(
-                                settings = uiState.prayerSettings,
-                                slots = uiState.prayerSlots,
-                                onToggleEnabled = prayerCallbacks.onToggleEnabled,
-                                onOpenSettings = { showPrayerSettingsModal = true },
-                            )
-                        }
-
                         if (uiState.schedules.isEmpty()) {
                             item(key = "empty_schedules") {
                                 EmptySchedulesCard()
@@ -136,6 +147,7 @@ fun SchedulesAndTimersScreen(
                             items(uiState.schedules, key = { it.id }) { schedule ->
                                 ScheduleCard(
                                     schedule = schedule,
+                                    isLockedByTimeLock = uiState.isTimeLockActive && schedule.isEnabled,
                                     onToggle = { onToggleSchedule(schedule) },
                                     onEdit = {
                                         editingSchedule = schedule
@@ -144,18 +156,6 @@ fun SchedulesAndTimersScreen(
                                 )
                             }
                         }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        CustomFocusTimersSection(
-                            selectedMinutes = uiState.preferences.customDurationMinutes,
-                            onDurationChange = onDurationChange,
-                            onStartTimer = onStartTimer,
-                        )
                     }
                 }
             }
@@ -175,6 +175,15 @@ fun SchedulesAndTimersScreen(
                         },
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                if (uiState.timeLockNotice != null) {
+                    item(key = "plan_time_lock_notice") {
+                        TimeLockNoticeBanner(
+                            message = uiState.timeLockNotice,
+                            onDismiss = onDismissTimeLockNotice,
+                        )
+                    }
                 }
 
                 item(key = "prayer_focus_card") {
@@ -197,6 +206,7 @@ fun SchedulesAndTimersScreen(
                     ) { schedule ->
                         ScheduleCard(
                             schedule = schedule,
+                            isLockedByTimeLock = uiState.isTimeLockActive && schedule.isEnabled,
                             onToggle = { onToggleSchedule(schedule) },
                             onEdit = {
                                 editingSchedule = schedule
@@ -204,15 +214,6 @@ fun SchedulesAndTimersScreen(
                             },
                         )
                     }
-                }
-
-                item(key = "custom_timers_section") {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    CustomFocusTimersSection(
-                        selectedMinutes = uiState.preferences.customDurationMinutes,
-                        onDurationChange = onDurationChange,
-                        onStartTimer = onStartTimer,
-                    )
                 }
             }
         }
@@ -272,12 +273,12 @@ private fun SchedulesHeader(onAddClick: () -> Unit) {
     ) {
         Column {
             Text(
-                text = stringResource(R.string.schedules_title),
+                text = stringResource(R.string.plan_title),
                 style = MaterialTheme.typography.headlineMedium,
                 color = VesperOnSurface,
             )
             Text(
-                text = stringResource(R.string.schedules_subtitle),
+                text = stringResource(R.string.plan_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
                 color = VesperOnSurfaceVariant,
             )
@@ -315,6 +316,7 @@ private fun SchedulesHeader(onAddClick: () -> Unit) {
 @Composable
 private fun ScheduleCard(
     schedule: FocusScheduleEntity,
+    isLockedByTimeLock: Boolean,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
 ) {
@@ -373,11 +375,24 @@ private fun ScheduleCard(
                 )
             }
 
-            Text(
-                text = schedule.label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (schedule.isEnabled) VesperOnSurface else VesperOnSurfaceVariant,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = schedule.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (schedule.isEnabled) VesperOnSurface else VesperOnSurfaceVariant,
+                )
+                if (isLockedByTimeLock) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = stringResource(R.string.time_lock_locked_cd),
+                        tint = VesperPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(2.dp))
 

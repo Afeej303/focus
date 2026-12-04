@@ -13,3 +13,11 @@ data class AllowedAppRuleEntity(
     val isHighlighted: Boolean,
     val sortOrder: Int,
 )
+
+@Entity(tableName = "custom_allowed_apps")
+data class CustomAllowedAppEntity(
+    @PrimaryKey val packageName: String,
+    val appName: String,
+    val addedAtMillis: Long,
+)
+

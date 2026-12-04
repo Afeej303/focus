@@ -49,10 +49,9 @@ import com.example.ui.navigation.VesperNavRoutes
 import com.example.ui.screens.AppRuleBlockedScreen
 import com.example.ui.screens.AppRulesScreen
 import com.example.ui.screens.AutoTimeRestrictedScreen
-import com.example.ui.screens.CustomTimersScreen
-import com.example.ui.screens.FocusRulesScreen
 import com.example.ui.screens.FocusSessionOverlayScreen
 import com.example.ui.screens.SchedulesAndTimersScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.state.VesperViewModel
 import com.example.ui.theme.VesperFocusTheme
 import com.example.ui.theme.VesperSurface
@@ -82,9 +81,8 @@ fun VesperFocusApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val installedLauncherApps by viewModel.installedLauncherApps.collectAsStateWithLifecycle()
     val usedTodayMillisByPackage by viewModel.usedTodayMillisByPackage.collectAsStateWithLifecycle()
-    val effectiveNowMillis by viewModel.effectiveNowMillis.collectAsStateWithLifecycle()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: VesperNavRoutes.ROUTE_OVERLAY
+    val currentRoute = navBackStackEntry?.destination?.route ?: VesperNavRoutes.ROUTE_FOCUS
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -157,39 +155,31 @@ fun VesperFocusApp(
     }
 
     val isSessionLocked = uiState.timer.isActive
-    val isAutoTimeRestricted = !uiState.hasAutoTimeEnabled
+    val isAutoTimeRestricted = !uiState.hasAutoTimeEnabled && !isSessionLocked
     val activeBlockNotice = uiState.appBlockNotice
 
     if (isAutoTimeRestricted) {
         BackHandler(enabled = true) {}
         AutoTimeRestrictedScreen(
-            onOpenDateTimeSettings = {
-                FocusSessionController.allowSettingsPassThroughForAutoTime(context)
-                openAutoTimeDateSettings()
-            },
+            onOpenDateTimeSettings = openAutoTimeDateSettings,
         )
         return
     }
 
     if (!isSessionLocked && activeBlockNotice != null) {
-        val pendingForBlocked = uiState.pendingAppRuleChanges.firstOrNull {
-            it.packageName == activeBlockNotice.packageName
-        }
         BackHandler(enabled = true) { viewModel.clearAppBlockNotice() }
         AppRuleBlockedScreen(
             notice = activeBlockNotice,
-            pendingChange = pendingForBlocked,
-            effectiveNowMillis = effectiveNowMillis,
             onReturnToVesper = viewModel::clearAppBlockNotice,
         )
         return
     }
 
-    // When a focus timer or schedule activates, immediately force the Overlay screen to the front
+    // When a focus timer or schedule activates, immediately force the Focus screen to the front
     LaunchedEffect(isSessionLocked) {
-        if (isSessionLocked && currentRoute != VesperNavRoutes.ROUTE_OVERLAY) {
-            navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
-                popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
+        if (isSessionLocked && currentRoute != VesperNavRoutes.ROUTE_FOCUS) {
+            navController.navigate(VesperNavRoutes.ROUTE_FOCUS) {
+                popUpTo(VesperNavRoutes.ROUTE_FOCUS) { inclusive = false }
                 launchSingleTop = true
             }
         }
@@ -201,7 +191,7 @@ fun VesperFocusApp(
     val navigateToTab: (String) -> Unit = { route ->
         if (!isSessionLocked && currentRoute != route) {
             navController.navigate(route) {
-                popUpTo(VesperNavRoutes.ROUTE_OVERLAY) {
+                popUpTo(VesperNavRoutes.ROUTE_FOCUS) {
                     saveState = true
                 }
                 launchSingleTop = true
@@ -210,7 +200,31 @@ fun VesperFocusApp(
         }
     }
 
-    val showBottomDock = !isSessionLocked && currentRoute != VesperNavRoutes.ROUTE_APP_RULES
+    val prayerCallbacks = PrayerFocusCallbacks(
+        onToggleEnabled = {
+            ensureNotificationPermission()
+            viewModel.togglePrayerFocusEnabled()
+        },
+        onRequestGpsLocation = requestCoarseLocationForPrayers,
+        onSelectCity = viewModel::selectPrayerCity,
+        onSelectMethod = viewModel::setPrayerCalcMethod,
+        onSelectMadhab = viewModel::setPrayerAsrMadhab,
+        onChangeOffset = viewModel::setPrayerOffsetMinutes,
+        onChangeJumuahDuration = viewModel::setJumuahDurationMinutes,
+        onTogglePrayer = viewModel::toggleIndividualPrayer,
+        onChangePrayerDuration = viewModel::setIndividualPrayerDuration,
+        onStartPrayerNow = { slot ->
+            ensureNotificationPermission()
+            viewModel.startPrayerNow(slot)
+            navController.navigate(VesperNavRoutes.ROUTE_FOCUS) {
+                popUpTo(VesperNavRoutes.ROUTE_FOCUS) { inclusive = false }
+                launchSingleTop = true
+            }
+        },
+        onClearLocationMessage = viewModel::clearPrayerLocationMessage,
+    )
+
+    val showBottomDock = !isSessionLocked
 
     Scaffold(
         modifier = Modifier
@@ -234,28 +248,30 @@ fun VesperFocusApp(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = VesperNavRoutes.ROUTE_OVERLAY,
+            startDestination = VesperNavRoutes.ROUTE_FOCUS,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
             enterTransition = { fadeIn() },
             exitTransition = { fadeOut() },
         ) {
-            composable(VesperNavRoutes.ROUTE_OVERLAY) {
+            composable(VesperNavRoutes.ROUTE_FOCUS) {
                 FocusSessionOverlayScreen(
                     uiState = uiState,
                     onStartFocus = {
                         ensureNotificationPermission()
                         viewModel.startCurrentPreviewSession()
                     },
+                    onSelectDurationMinutes = viewModel::setCustomDuration,
                     onSaveNotes = viewModel::saveFocusNotes,
                     onSelectAmbientTrack = viewModel::selectAmbientTrack,
-                    onOpenRules = { navigateToTab(VesperNavRoutes.ROUTE_RULES) },
+                    onOpenRules = { navigateToTab(VesperNavRoutes.ROUTE_SETTINGS) },
+                    onOpenApps = { navigateToTab(VesperNavRoutes.ROUTE_APPS) },
                     onRequestOverlayPermission = openOverlayPermissionSettings,
                 )
             }
 
-            composable(VesperNavRoutes.ROUTE_SCHEDULES) {
+            composable(VesperNavRoutes.ROUTE_PLAN) {
                 SchedulesAndTimersScreen(
                     uiState = uiState,
                     onToggleSchedule = viewModel::toggleSchedule,
@@ -264,96 +280,52 @@ fun VesperFocusApp(
                     onStartSchedule = { schedule ->
                         ensureNotificationPermission()
                         viewModel.startScheduleNow(schedule)
-                        navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
-                            popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
+                        navController.navigate(VesperNavRoutes.ROUTE_FOCUS) {
+                            popUpTo(VesperNavRoutes.ROUTE_FOCUS) { inclusive = false }
                             launchSingleTop = true
                         }
                     },
-                    onDurationChange = viewModel::setCustomDuration,
-                    onStartTimer = { minutes ->
-                        ensureNotificationPermission()
-                        viewModel.startCustomTimer(minutes)
-                        navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
-                            popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
-                            launchSingleTop = true
-                        }
-                    },
-                    prayerCallbacks = PrayerFocusCallbacks(
-                        onToggleEnabled = {
-                            ensureNotificationPermission()
-                            viewModel.togglePrayerFocusEnabled()
-                        },
-                        onRequestGpsLocation = requestCoarseLocationForPrayers,
-                        onSelectCity = viewModel::selectPrayerCity,
-                        onSelectMethod = viewModel::setPrayerCalcMethod,
-                        onSelectMadhab = viewModel::setPrayerAsrMadhab,
-                        onChangeOffset = viewModel::setPrayerOffsetMinutes,
-                        onChangeJumuahDuration = viewModel::setJumuahDurationMinutes,
-                        onTogglePrayer = viewModel::toggleIndividualPrayer,
-                        onChangePrayerDuration = viewModel::setIndividualPrayerDuration,
-                        onStartPrayerNow = { slot ->
-                            ensureNotificationPermission()
-                            viewModel.startPrayerNow(slot)
-                            navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
-                                popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        },
-                        onClearLocationMessage = viewModel::clearPrayerLocationMessage,
-                    ),
+                    onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
+                    prayerCallbacks = prayerCallbacks,
                 )
             }
 
-            composable(VesperNavRoutes.ROUTE_TIMERS) {
-                CustomTimersScreen(
-                    uiState = uiState,
-                    onDurationChange = viewModel::setCustomDuration,
-                    onStartTimer = { minutes ->
-                        ensureNotificationPermission()
-                        viewModel.startCustomTimer(minutes)
-                        navController.navigate(VesperNavRoutes.ROUTE_OVERLAY) {
-                            popUpTo(VesperNavRoutes.ROUTE_OVERLAY) { inclusive = false }
-                            launchSingleTop = true
-                        }
-                    },
-                    onOpenOverlay = { navigateToTab(VesperNavRoutes.ROUTE_OVERLAY) },
-                    onSelectAmbientTrack = viewModel::selectAmbientTrack,
-                )
-            }
-
-            composable(VesperNavRoutes.ROUTE_RULES) {
-                FocusRulesScreen(
-                    uiState = uiState,
-                    onToggleBlockNotifications = viewModel::setBlockNotifications,
-                    onToggleDimLockScreen = viewModel::setDimLockScreen,
-                    onToggleAutoStartSchedules = viewModel::setAutoStartSchedules,
-                    onToggleAppPermitted = viewModel::toggleAppPermitted,
-                    onCycleAppMode = viewModel::cycleAppPermissionMode,
-                    onRequestOverlayPermission = openOverlayPermissionSettings,
-                    onToggleAntiBypassGuard = viewModel::setAntiBypassGuardEnabled,
-                    onRequestAccessibilityGuard = openAccessibilityGuardSettings,
-                    onRequestUsageAccess = openUsageAccessGuardSettings,
-                    onRequestAutoTimeSettings = openAutoTimeDateSettings,
-                    onOpenAppRules = {
-                        navController.navigate(VesperNavRoutes.ROUTE_APP_RULES) {
-                            launchSingleTop = true
-                        }
-                    },
-                )
-            }
-
-            composable(VesperNavRoutes.ROUTE_APP_RULES) {
+            composable(VesperNavRoutes.ROUTE_APPS) {
                 AppRulesScreen(
                     uiState = uiState,
                     installedApps = installedLauncherApps,
                     usedTodayMillisByPackage = usedTodayMillisByPackage,
-                    effectiveNowMillis = effectiveNowMillis,
                     onRefreshInstalledApps = viewModel::refreshInstalledAppsAndUsage,
+                    onToggleAppBlocking = viewModel::setAppBlockingEnabled,
                     onRequestRuleChange = viewModel::requestAppRuleChange,
-                    onCancelPendingChange = viewModel::cancelPendingAppRuleChange,
+                    onToggleAppPermitted = viewModel::toggleAppPermitted,
+                    onCycleAppMode = viewModel::cycleAppPermissionMode,
+                    onAddCustomAllowedApp = viewModel::addCustomAllowedApp,
+                    onRemoveCustomAllowedApp = viewModel::removeCustomAllowedApp,
+                    onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
                     onRequestUsageAccess = openUsageAccessGuardSettings,
                     onRequestAccessibilityGuard = openAccessibilityGuardSettings,
-                    onBack = { navController.popBackStack() },
+                    onBack = null,
+                )
+            }
+
+            composable(VesperNavRoutes.ROUTE_SETTINGS) {
+                SettingsScreen(
+                    uiState = uiState,
+                    onToggleBlockNotifications = viewModel::setBlockNotifications,
+                    onToggleDimLockScreen = viewModel::setDimLockScreen,
+                    onToggleAutoStartSchedules = viewModel::setAutoStartSchedules,
+                    onRequestOverlayPermission = openOverlayPermissionSettings,
+                    onRequestAccessibilityGuard = openAccessibilityGuardSettings,
+                    onRequestUsageAccess = openUsageAccessGuardSettings,
+                    onRequestAutoTimeSettings = openAutoTimeDateSettings,
+                    onActivatePasswordTimeLock = viewModel::activatePasswordTimeLock,
+                    onActivateNoEarlyUnlockTimeLock = viewModel::activateNoEarlyUnlockTimeLock,
+                    onExtendTimeLock = viewModel::extendTimeLock,
+                    onAttemptEarlyUnlock = viewModel::attemptTimeLockEarlyUnlock,
+                    onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
+                    onClearTimeLockUnlockFeedback = viewModel::clearTimeLockUnlockFeedback,
+                    prayerCallbacks = prayerCallbacks,
                 )
             }
         }

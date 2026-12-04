@@ -19,6 +19,7 @@ import android.view.inputmethod.InputMethodManager
 import com.example.data.AllowedAppRuleEntity
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
+import com.example.data.CustomAllowedAppEntity
 import java.util.Locale
 
 enum class BlockReason {
@@ -92,12 +93,12 @@ object FocusGuardEvaluator {
         "com.android.providers.media",
     )
 
-    private val SETTINGS_PACKAGES = setOf(
+    val KNOWN_SETTINGS_PACKAGES: Set<String> = setOf(
         "com.android.settings",
         "com.samsung.android.settings",
     )
 
-    private val SETTINGS_AND_RESTRICTED_PACKAGES = SETTINGS_PACKAGES + setOf(
+    private val SETTINGS_AND_RESTRICTED_PACKAGES = KNOWN_SETTINGS_PACKAGES + setOf(
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
         "com.samsung.android.permissioncontroller",
@@ -110,12 +111,26 @@ object FocusGuardEvaluator {
         "com.vivo.permissionmanager",
     )
 
-    fun isSettingsPackage(packageName: String): Boolean {
-        val lower = packageName.lowercase(Locale.US)
-        return lower in SETTINGS_PACKAGES || lower.endsWith(".settings")
+    /**
+     * Exact match for legitimate Android Settings packages allowed in the fail-closed
+     * auto-time state (no `.settings` suffix matching so spoofed packages cannot slip through).
+     */
+    fun isSettingsPackage(
+        packageName: String,
+        resolvedSettingsPackages: Set<String> = emptySet(),
+    ): Boolean {
+        return packageName in KNOWN_SETTINGS_PACKAGES || packageName in resolvedSettingsPackages
     }
 
-    fun isSettingsOrRestrictedSystemPackage(packageName: String): Boolean {
+    /**
+     * Blocking-side matcher for Settings, PermissionController, and PackageInstaller.
+     * Intentionally keeps suffix matching on the blocking side to catch OEM variants and spoofed names.
+     */
+    fun isSettingsOrRestrictedSystemPackage(
+        packageName: String,
+        resolvedSettingsPackages: Set<String> = emptySet(),
+    ): Boolean {
+        if (packageName in resolvedSettingsPackages) return true
         val lower = packageName.lowercase(Locale.US)
         if (lower in SETTINGS_AND_RESTRICTED_PACKAGES) return true
         return lower.endsWith(".settings") ||
@@ -127,9 +142,10 @@ object FocusGuardEvaluator {
         packageName: String,
         ownPackageName: String,
         dialerAndEmergencyPackages: Set<String> = emptySet(),
+        resolvedSettingsPackages: Set<String> = emptySet(),
     ): Boolean {
         if (packageName == ownPackageName) return true
-        if (isSettingsPackage(packageName)) return true
+        if (isSettingsPackage(packageName, resolvedSettingsPackages)) return true
         if (packageName == "com.android.systemui") return true
         if (packageName in DIALER_AND_EMERGENCY_PACKAGES) return true
         if (packageName in dialerAndEmergencyPackages) return true
@@ -140,12 +156,17 @@ object FocusGuardEvaluator {
      * Evaluates whether [packageName] must be kicked back, returning both the boolean decision
      * and the exact [BlockReason]:
      *
-     * 1. **Fail-closed on AUTO_TIME**: if [autoTimeEnabled] is `false`, block EVERY package
-     *    except Android Settings, SystemUI, dialer/emergency packages, and [ownPackageName].
-     * 2. **Per-app rules** ([appRulesByPackage]): if the package has a [AppRuleMode.BLOCKED] rule,
-     *    or a [AppRuleMode.DAILY_LIMIT] rule with `usedToday >= limitMinutes`, block it.
-     * 3. **Active focus window**: if [isFocusActive] and [guardEnabled], block Settings,
-     *    PermissionController, PackageInstaller, and any app outside the allowlist.
+     * 1. **Fail-closed on AUTO_TIME (only when NO focus window is active)**: if [autoTimeEnabled]
+     *    is `false` and [isFocusActive] is `false`, block EVERY package except exact known/resolved
+     *    Settings packages, SystemUI, dialer/emergency packages, and [ownPackageName].
+     *    When [autoTimeEnabled] is `false` AND [isFocusActive] is `true`, fall through to normal
+     *    focus-window rules so Settings and restricted packages remain blocked during the window.
+     * 2. **Per-app rules** ([appRulesByPackage], gated by [appBlockingEnabled]): if the package
+     *    has a [AppRuleMode.BLOCKED] rule, or a [AppRuleMode.DAILY_LIMIT] rule with
+     *    `usedToday >= limitMinutes`, block it.
+     * 3. **Active focus window**: whenever [isFocusActive] is `true`, ALWAYS enforce Settings,
+     *    PermissionController, PackageInstaller, and non-allowlisted app blocking (no instant
+     *    bypass switch).
      */
     fun evaluatePackageBlock(
         packageName: String?,
@@ -153,9 +174,10 @@ object FocusGuardEvaluator {
         allowedExternalPackages: Set<String>,
         activeImePackages: Set<String>,
         isFocusActive: Boolean,
-        guardEnabled: Boolean,
+        appBlockingEnabled: Boolean = true,
         autoTimeEnabled: Boolean = true,
         dialerAndEmergencyPackages: Set<String> = emptySet(),
+        resolvedSettingsPackages: Set<String> = emptySet(),
         appRulesByPackage: Map<String, AppRule> = emptyMap(),
         usedTodayMillisProvider: (String) -> Long = { 0L },
     ): BlockDecision {
@@ -166,12 +188,14 @@ object FocusGuardEvaluator {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
         }
 
-        // 1. Fail-closed on automatic date & time: always restricted regardless of focus window
-        if (!autoTimeEnabled) {
+        // 1. Fail-closed on automatic date & time ONLY when no focus window is active.
+        // If a focus window IS active, apply normal focus-window rules below (Settings blocked).
+        if (!autoTimeEnabled && !isFocusActive) {
             return if (isFailClosedAutoTimeAllowedPackage(
                     packageName = packageName,
                     ownPackageName = ownPackageName,
                     dialerAndEmergencyPackages = dialerAndEmergencyPackages,
+                    resolvedSettingsPackages = resolvedSettingsPackages,
                 )
             ) {
                 BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
@@ -184,13 +208,13 @@ object FocusGuardEvaluator {
             }
         }
 
-        // 2. Per-app rules (BLOCKED or DAILY_LIMIT reached)
+        // 2. Per-app rules (BLOCKED or DAILY_LIMIT reached), gated by App blocking master switch
         val appRule = appRulesByPackage[packageName]
         if (appRule != null &&
-            guardEnabled &&
+            appBlockingEnabled &&
             packageName !in ALWAYS_ALLOWED_SYSTEM_PACKAGES &&
             packageName !in activeImePackages &&
-            !isSettingsOrRestrictedSystemPackage(packageName)
+            !isSettingsOrRestrictedSystemPackage(packageName, resolvedSettingsPackages)
         ) {
             when (appRule.mode) {
                 AppRuleMode.BLOCKED -> {
@@ -217,11 +241,11 @@ object FocusGuardEvaluator {
             }
         }
 
-        // 3. Active focus window allowlist enforcement
-        if (!isFocusActive || !guardEnabled) {
+        // 3. Active focus window allowlist enforcement (always active during focus windows)
+        if (!isFocusActive) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
         }
-        if (isSettingsOrRestrictedSystemPackage(packageName)) {
+        if (isSettingsOrRestrictedSystemPackage(packageName, resolvedSettingsPackages)) {
             return BlockDecision(
                 shouldBlock = true,
                 reason = BlockReason.FOCUS_SESSION,
@@ -253,9 +277,10 @@ object FocusGuardEvaluator {
         allowedExternalPackages: Set<String>,
         activeImePackages: Set<String>,
         isFocusActive: Boolean,
-        guardEnabled: Boolean,
+        appBlockingEnabled: Boolean = true,
         autoTimeEnabled: Boolean = true,
         dialerAndEmergencyPackages: Set<String> = emptySet(),
+        resolvedSettingsPackages: Set<String> = emptySet(),
         appRulesByPackage: Map<String, AppRule> = emptyMap(),
         usedTodayMillisProvider: (String) -> Long = { 0L },
     ): Boolean = evaluatePackageBlock(
@@ -264,12 +289,62 @@ object FocusGuardEvaluator {
         allowedExternalPackages = allowedExternalPackages,
         activeImePackages = activeImePackages,
         isFocusActive = isFocusActive,
-        guardEnabled = guardEnabled,
+        appBlockingEnabled = appBlockingEnabled,
         autoTimeEnabled = autoTimeEnabled,
         dialerAndEmergencyPackages = dialerAndEmergencyPackages,
+        resolvedSettingsPackages = resolvedSettingsPackages,
         appRulesByPackage = appRulesByPackage,
         usedTodayMillisProvider = usedTodayMillisProvider,
     ).shouldBlock
+
+    /**
+     * Resolves the exact Settings package handling [Settings.ACTION_DATE_SETTINGS] via
+     * [PackageManager.resolveActivity] (default handler or system app only).
+     */
+    @Suppress("DEPRECATION")
+    fun resolveDateSettingsPackages(context: Context): Set<String> {
+        val pm = context.packageManager
+        val ownPackage = context.packageName
+        val intent = Intent(Settings.ACTION_DATE_SETTINGS)
+        val resolved = linkedSetOf<String>()
+
+        val defaultActivity = runCatching {
+            pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrNull()?.activityInfo
+        if (defaultActivity != null &&
+            !defaultActivity.packageName.isNullOrBlank() &&
+            defaultActivity.packageName != ownPackage &&
+            !isChooserActivity(defaultActivity)
+        ) {
+            resolved.add(defaultActivity.packageName)
+        }
+
+        if (resolved.isEmpty()) {
+            val systemActivity = runCatching {
+                pm.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY)
+            }.getOrNull()?.activityInfo
+            if (systemActivity != null &&
+                !systemActivity.packageName.isNullOrBlank() &&
+                systemActivity.packageName != ownPackage &&
+                !isChooserActivity(systemActivity) &&
+                isSystemApplication(systemActivity.applicationInfo)
+            ) {
+                resolved.add(systemActivity.packageName)
+            }
+        }
+        return resolved
+    }
+
+    /**
+     * Returns true when Accessibility Guard is off while App blocking is enabled and at least
+     * one per-app rule exists, triggering degraded UsageStats fallback polling (2000ms while
+     * interactive) and the persistent "Guard is off" notification.
+     */
+    fun isDegradedAppRulesMode(
+        accessibilityRunning: Boolean,
+        appRuleCount: Int,
+        appBlockingEnabled: Boolean = true,
+    ): Boolean = !accessibilityRunning && appBlockingEnabled && appRuleCount > 0
 
     @Suppress("DEPRECATION")
     fun resolveDialerAndEmergencyPackages(context: Context): Set<String> {
@@ -289,23 +364,51 @@ object FocusGuardEvaluator {
     }
 
     /**
+     * Pure helper that merges user-added [customAllowedApps] into [basePackages] while
+     * stripping blank names, [ownPackageName], `"android"`, and any Settings / restricted
+     * system package so custom allowlist entries can never weaken anti-bypass enforcement.
+     */
+    fun mergeCustomAllowedPackages(
+        basePackages: Set<String>,
+        customAllowedApps: List<CustomAllowedAppEntity>,
+        ownPackageName: String,
+        resolvedSettingsPackages: Set<String> = emptySet(),
+    ): Set<String> {
+        val merged = linkedSetOf<String>()
+        merged.addAll(basePackages)
+        customAllowedApps.forEach { app ->
+            val pkg = app.packageName.trim()
+            if (pkg.isNotBlank() &&
+                pkg != ownPackageName &&
+                pkg != "android" &&
+                !isSettingsOrRestrictedSystemPackage(pkg, resolvedSettingsPackages)
+            ) {
+                merged.add(pkg)
+            }
+        }
+        return merged
+    }
+
+    /**
      * Resolves allowed external app packages using [PackageManager.resolveActivity] (default
-     * handler or system apps only) rather than `queryIntentActivities`. Logs the resolved
-     * package set at debug level.
+     * handler or system apps only) plus any valid user-added [customAllowedApps]. Logs the
+     * resolved package set at debug level.
      */
     @Suppress("DEPRECATION")
     fun resolveAllowedExternalPackages(
         context: Context,
         permittedRules: List<AllowedAppRuleEntity>,
+        customAllowedApps: List<CustomAllowedAppEntity> = emptyList(),
     ): Set<String> {
         val pm = context.packageManager
         val ownPackage = context.packageName
         val resolvedPackages = linkedSetOf<String>()
+        val resolvedSettings = resolveDateSettingsPackages(context)
 
         // Always resolve default dialer and emergency dialer handlers if present
         resolvedPackages.addAll(resolveDialerAndEmergencyPackages(context))
 
-        // Resolve each user-permitted rule via resolveActivity (default handler or system app only)
+        // Resolve each user-permitted built-in rule via resolveActivity (default handler or system app only)
         permittedRules
             .filter { it.isPermitted }
             .forEach { rule ->
@@ -316,14 +419,21 @@ object FocusGuardEvaluator {
                 }
             }
 
-        val combinedDebugSet = (ALWAYS_ALLOWED_SYSTEM_PACKAGES + resolvedPackages).sorted()
+        val finalPackages = mergeCustomAllowedPackages(
+            basePackages = resolvedPackages,
+            customAllowedApps = customAllowedApps,
+            ownPackageName = ownPackage,
+            resolvedSettingsPackages = resolvedSettings,
+        )
+
+        val combinedDebugSet = (ALWAYS_ALLOWED_SYSTEM_PACKAGES + finalPackages).sorted()
         runCatching {
             Log.d(
                 TAG,
-                "Resolved allowed packages (external=${resolvedPackages.sorted()}, total=${combinedDebugSet.size}): $combinedDebugSet",
+                "Resolved allowed packages (external=${finalPackages.sorted()}, total=${combinedDebugSet.size}): $combinedDebugSet",
             )
         }
-        return resolvedPackages
+        return finalPackages
     }
 
     @Suppress("DEPRECATION")
@@ -425,11 +535,10 @@ object FocusGuardEvaluator {
     }.getOrDefault(true)
 
     fun isGuardArmed(
-        guardEnabled: Boolean,
         accessibilityEnabled: Boolean,
         usageAccessGranted: Boolean,
         autoTimeEnabled: Boolean,
-    ): Boolean = guardEnabled && autoTimeEnabled && (accessibilityEnabled || usageAccessGranted)
+    ): Boolean = autoTimeEnabled && (accessibilityEnabled || usageAccessGranted)
 
     @Suppress("DEPRECATION")
     fun isUsageAccessGranted(context: Context): Boolean {

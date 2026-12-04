@@ -8,17 +8,23 @@ import com.example.prayer.PrayerAsrMadhab
 import com.example.prayer.PrayerCalcMethod
 import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
-import com.example.service.AppRuleChangeResolution
 import com.example.service.AppRulePolicyEngine
 import com.example.service.BlockReason
+import com.example.service.EarlyUnlockResult
 import com.example.service.FocusGuardEvaluator
 import com.example.service.FocusScheduleScheduler
+import com.example.service.FocusWindowEngine
+import com.example.service.FocusWindowSource
+import com.example.service.ForegroundUsageCache
+import com.example.service.TimeLockEngine
+import com.example.service.TimeLockMode
 import com.example.service.UsageEventKind
 import com.example.service.UsageEventSample
 import com.example.ui.state.ActiveTimerState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
@@ -177,7 +183,7 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowed,
                 activeImePackages = ime,
                 isFocusActive = true,
-                guardEnabled = true,
+                appBlockingEnabled = true,
             )
         )
         assertTrue(
@@ -187,7 +193,7 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowed,
                 activeImePackages = ime,
                 isFocusActive = true,
-                guardEnabled = true,
+                appBlockingEnabled = true,
             )
         )
         assertTrue(
@@ -197,7 +203,7 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowed,
                 activeImePackages = ime,
                 isFocusActive = true,
-                guardEnabled = true,
+                appBlockingEnabled = true,
             )
         )
     }
@@ -216,7 +222,7 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowed,
                 activeImePackages = ime,
                 isFocusActive = true,
-                guardEnabled = true,
+                appBlockingEnabled = true,
             )
         )
         // Active keyboard stays usable
@@ -227,7 +233,7 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowed,
                 activeImePackages = ime,
                 isFocusActive = true,
-                guardEnabled = true,
+                appBlockingEnabled = true,
             )
         )
         // Rules-permitted external app stays usable
@@ -238,7 +244,7 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowed,
                 activeImePackages = ime,
                 isFocusActive = true,
-                guardEnabled = true,
+                appBlockingEnabled = true,
             )
         )
         // Own app is always allowed
@@ -249,15 +255,16 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowed,
                 activeImePackages = ime,
                 isFocusActive = true,
-                guardEnabled = true,
+                appBlockingEnabled = true,
             )
         )
     }
 
     @Test
-    fun focusGuard_doesNothingWhenFocusIsInactiveOrGuardDisabled() {
+    fun focusGuard_focusWindowsAlwaysEnforceEvenWhenAppBlockingSwitchIsOff() {
         val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
 
+        // Inactive focus + no app rules -> does nothing
         assertFalse(
             FocusGuardEvaluator.shouldBlockPackage(
                 packageName = "com.android.settings",
@@ -265,17 +272,18 @@ class ExampleUnitTest {
                 allowedExternalPackages = emptySet(),
                 activeImePackages = emptySet(),
                 isFocusActive = false,
-                guardEnabled = true,
+                appBlockingEnabled = true,
             )
         )
-        assertFalse(
+        // Active focus window ALWAYS blocks Settings & unapproved apps even when appBlockingEnabled=false
+        assertTrue(
             FocusGuardEvaluator.shouldBlockPackage(
                 packageName = "com.android.settings",
                 ownPackageName = ownPkg,
                 allowedExternalPackages = emptySet(),
                 activeImePackages = emptySet(),
                 isFocusActive = true,
-                guardEnabled = false,
+                appBlockingEnabled = false,
             )
         )
     }
@@ -515,7 +523,7 @@ class ExampleUnitTest {
                     allowedExternalPackages = emptySet(),
                     activeImePackages = ime,
                     isFocusActive = true,
-                    guardEnabled = true,
+                    appBlockingEnabled = true,
                 ),
             )
         }
@@ -537,7 +545,7 @@ class ExampleUnitTest {
                     allowedExternalPackages = setOf(pkg), // Even if somehow passed in, must stay blocked
                     activeImePackages = ime,
                     isFocusActive = true,
-                    guardEnabled = true,
+                    appBlockingEnabled = true,
                 ),
             )
         }
@@ -698,7 +706,6 @@ class ExampleUnitTest {
     fun focusGuard_autoTimeOffTreatsGuardAsNotArmed() {
         assertFalse(
             FocusGuardEvaluator.isGuardArmed(
-                guardEnabled = true,
                 accessibilityEnabled = true,
                 usageAccessGranted = true,
                 autoTimeEnabled = false,
@@ -706,7 +713,6 @@ class ExampleUnitTest {
         )
         assertTrue(
             FocusGuardEvaluator.isGuardArmed(
-                guardEnabled = true,
                 accessibilityEnabled = true,
                 usageAccessGranted = false,
                 autoTimeEnabled = true,
@@ -878,7 +884,7 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowedDuringFocus,
                 activeImePackages = ime,
                 isFocusActive = false,
-                guardEnabled = true,
+                appBlockingEnabled = true,
                 autoTimeEnabled = false,
             )
             assertFalse("Expected $pkg to remain reachable when AUTO_TIME is off", decision.shouldBlock)
@@ -899,7 +905,7 @@ class ExampleUnitTest {
                 allowedExternalPackages = allowedDuringFocus,
                 activeImePackages = ime,
                 isFocusActive = false,
-                guardEnabled = true,
+                appBlockingEnabled = true,
                 autoTimeEnabled = false,
             )
             assertTrue("Expected $pkg to be blocked when AUTO_TIME is off", decision.shouldBlock)
@@ -958,7 +964,7 @@ class ExampleUnitTest {
             allowedExternalPackages = emptySet(),
             activeImePackages = emptySet(),
             isFocusActive = false,
-            guardEnabled = true,
+            appBlockingEnabled = true,
             autoTimeEnabled = true,
             appRulesByPackage = rules,
             usedTodayMillisProvider = { usedMillis },
@@ -982,7 +988,7 @@ class ExampleUnitTest {
             allowedExternalPackages = emptySet(),
             activeImePackages = emptySet(),
             isFocusActive = false,
-            guardEnabled = true,
+            appBlockingEnabled = true,
             autoTimeEnabled = true,
             appRulesByPackage = rules,
             usedTodayMillisProvider = { atLimitMillis },
@@ -997,7 +1003,7 @@ class ExampleUnitTest {
             allowedExternalPackages = emptySet(),
             activeImePackages = emptySet(),
             isFocusActive = false,
-            guardEnabled = true,
+            appBlockingEnabled = true,
             autoTimeEnabled = true,
             appRulesByPackage = rules,
             usedTodayMillisProvider = { 0L },
@@ -1025,121 +1031,596 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun appRuleLooseningDelay_tighteningAppliesImmediatelyAndLooseningWaits24Hours() {
+    fun appBlockingSwitch_gatesOnlyAppRulesNotFocusWindowsOrAutoTime() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val rules = mapOf(
+            "com.tiktok.app" to AppRule("com.tiktok.app", AppRuleMode.BLOCKED, 0),
+            "com.instagram.android" to AppRule("com.instagram.android", AppRuleMode.DAILY_LIMIT, 15),
+        )
+
+        // When App blocking is OFF and no focus window is active, per-app rules do NOT block
+        val tiktokWhenOff = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.tiktok.app",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = rules,
+        )
+        assertFalse("Per-app BLOCKED rule must pause when App blocking is off", tiktokWhenOff.shouldBlock)
+
+        val igWhenOff = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.instagram.android",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = rules,
+            usedTodayMillisProvider = { 30 * 60_000L },
+        )
+        assertFalse("Per-app DAILY_LIMIT rule must pause when App blocking is off", igWhenOff.shouldBlock)
+
+        // Turning App blocking OFF must NOT disable active focus windows
+        val focusWhileAppBlockingOff = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.tiktok.app",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = true,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = rules,
+        )
+        assertTrue("Active focus window must still block when App blocking is off", focusWhileAppBlockingOff.shouldBlock)
+        assertEquals(BlockReason.FOCUS_SESSION, focusWhileAppBlockingOff.reason)
+
+        // Turning App blocking OFF must NOT disable fail-closed AUTO_TIME
+        val autoTimeWhileAppBlockingOff = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.tiktok.app",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = false,
+            autoTimeEnabled = false,
+            appRulesByPackage = rules,
+        )
+        assertTrue("Fail-closed AUTO_TIME must still block when App blocking is off", autoTimeWhileAppBlockingOff.shouldBlock)
+        assertEquals(BlockReason.AUTO_TIME_DISABLED, autoTimeWhileAppBlockingOff.reason)
+    }
+
+    @Test
+    fun timeLock_passwordPbkdf2UnlockAndExponentialOneHourLockoutAfterFiveFailures() {
         val t0 = 1_760_000_000_000L
-        val pkg = "com.twitter.android"
-
-        // 1. Adding a new DAILY_LIMIT rule is tightening -> applies immediately
-        val addRes = AppRulePolicyEngine.resolveRuleChange(
-            packageName = pkg,
-            existing = null,
-            proposedMode = AppRuleMode.DAILY_LIMIT,
-            proposedLimitMinutes = 30,
+        // Use lower iteration count in unit test for fast execution while exercising real PBKDF2-HMAC-SHA256
+        var state = TimeLockEngine.createPasswordLock(
+            durationDays = 14,
+            password = "vesper-secret",
             effectiveNowMillis = t0,
+            iterations = 2_000,
         )
-        assertTrue(addRes is AppRuleChangeResolution.ApplyImmediately)
-        val rule30 = (addRes as AppRuleChangeResolution.ApplyImmediately).updatedRule!!
-        assertEquals(AppRuleMode.DAILY_LIMIT, rule30.mode)
-        assertEquals(30, rule30.limitMinutes)
+        assertEquals(TimeLockMode.PASSWORD, state.mode)
+        assertTrue(TimeLockEngine.isActive(state, t0))
+        assertEquals(64, state.passwordHashHex.length)
+        assertEquals(32, state.passwordSaltHex.length)
 
-        // 2. Lowering daily limit (30m -> 15m) is tightening -> applies immediately
-        val lowerRes = AppRulePolicyEngine.resolveRuleChange(
-            packageName = pkg,
-            existing = rule30,
-            proposedMode = AppRuleMode.DAILY_LIMIT,
-            proposedLimitMinutes = 15,
-            effectiveNowMillis = t0 + 1_000L,
-        )
-        assertTrue(lowerRes is AppRuleChangeResolution.ApplyImmediately)
-        val rule15 = (lowerRes as AppRuleChangeResolution.ApplyImmediately).updatedRule!!
-        assertEquals(15, rule15.limitMinutes)
+        // Attempts 1..4 fail without lockout
+        for (attempt in 1..4) {
+            val res = TimeLockEngine.attemptEarlyUnlock(state, "wrong-$attempt", t0 + attempt * 1_000L)
+            assertTrue(res is EarlyUnlockResult.WrongPassword)
+            val wrong = res as EarlyUnlockResult.WrongPassword
+            assertEquals(5 - attempt, wrong.attemptsRemainingBeforeLockout)
+            assertEquals(0L, wrong.lockoutTriggeredMillis)
+            state = wrong.updatedState
+        }
 
-        // 3. Switching DAILY_LIMIT -> BLOCKED is tightening -> applies immediately
-        val toBlockedRes = AppRulePolicyEngine.resolveRuleChange(
-            packageName = pkg,
-            existing = rule15,
-            proposedMode = AppRuleMode.BLOCKED,
-            proposedLimitMinutes = null,
-            effectiveNowMillis = t0 + 2_000L,
-        )
-        assertTrue(toBlockedRes is AppRuleChangeResolution.ApplyImmediately)
-        val blockedRule = (toBlockedRes as AppRuleChangeResolution.ApplyImmediately).updatedRule!!
-        assertEquals(AppRuleMode.BLOCKED, blockedRule.mode)
+        // Attempt 5 triggers 1-hour lockout
+        val t5 = t0 + 10_000L
+        val res5 = TimeLockEngine.attemptEarlyUnlock(state, "wrong-5", t5)
+        assertTrue(res5 is EarlyUnlockResult.WrongPassword)
+        val wrong5 = res5 as EarlyUnlockResult.WrongPassword
+        assertEquals(0, wrong5.attemptsRemainingBeforeLockout)
+        assertEquals(TimeLockEngine.BASE_LOCKOUT_MILLIS, wrong5.lockoutTriggeredMillis)
+        state = wrong5.updatedState
 
-        // 4. Switching BLOCKED -> DAILY_LIMIT (45m) is loosening -> pending 24h change
-        val toDailyRes = AppRulePolicyEngine.resolveRuleChange(
-            packageName = pkg,
-            existing = blockedRule,
-            proposedMode = AppRuleMode.DAILY_LIMIT,
-            proposedLimitMinutes = 45,
-            effectiveNowMillis = t0 + 10_000L,
+        // Even the CORRECT password is rejected during active lockout
+        val duringLockout = TimeLockEngine.attemptEarlyUnlock(state, "vesper-secret", t5 + 30 * 60_000L)
+        assertTrue("Correct password must be rejected during lockout", duringLockout is EarlyUnlockResult.LockedOut)
+
+        // Attempt 6 after 1h lockout expires -> doubles lockout to 2 hours
+        val t6 = t5 + TimeLockEngine.BASE_LOCKOUT_MILLIS + 1_000L
+        val res6 = TimeLockEngine.attemptEarlyUnlock(state, "wrong-6", t6)
+        assertTrue(res6 is EarlyUnlockResult.WrongPassword)
+        val wrong6 = res6 as EarlyUnlockResult.WrongPassword
+        assertEquals(TimeLockEngine.BASE_LOCKOUT_MILLIS * 2L, wrong6.lockoutTriggeredMillis)
+        state = wrong6.updatedState
+
+        // After 2h lockout expires, correct password unlocks cleanly
+        val tUnlock = t6 + TimeLockEngine.BASE_LOCKOUT_MILLIS * 2L + 1_000L
+        val unlocked = TimeLockEngine.attemptEarlyUnlock(state, "vesper-secret", tUnlock)
+        assertTrue("Correct password after lockout must unlock", unlocked is EarlyUnlockResult.Unlocked)
+        val cleared = (unlocked as EarlyUnlockResult.Unlocked).clearedState
+        assertEquals(TimeLockMode.OFF, cleared.mode)
+        assertFalse(TimeLockEngine.isActive(cleared, tUnlock))
+    }
+
+    @Test
+    fun timeLock_noEarlyUnlockBlocksEarlyExitUntilAnchorExpiry() {
+        val t0 = 1_760_000_000_000L
+        val locked = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 7, effectiveNowMillis = t0)
+        assertEquals(TimeLockMode.NO_EARLY_UNLOCK, locked.mode)
+        assertTrue(TimeLockEngine.isActive(locked, t0 + 6 * TimeLockEngine.DAY_MILLIS))
+
+        val attempt = TimeLockEngine.attemptEarlyUnlock(locked, "", t0 + TimeLockEngine.DAY_MILLIS)
+        assertTrue(attempt is EarlyUnlockResult.NotAllowed)
+
+        // Extending lock works (tightening) and clamps to 90 days max
+        val extended = TimeLockEngine.extendLock(locked, additionalDays = 100, effectiveNowMillis = t0)
+        assertEquals(t0 + 90 * TimeLockEngine.DAY_MILLIS, extended.lockedUntilMillis)
+
+        // Expires once anchor-corrected clock passes lockedUntilMillis
+        assertFalse(TimeLockEngine.isActive(locked, t0 + 7 * TimeLockEngine.DAY_MILLIS))
+    }
+
+    @Test
+    fun timeLock_blocksLooseningButAllowsTightening() {
+        val t0 = 1_760_000_000_000L
+        val locked = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 3, effectiveNowMillis = t0)
+        val existing30m = AppRule("com.instagram.android", AppRuleMode.DAILY_LIMIT, 30)
+        val tighter15m = AppRule("com.instagram.android", AppRuleMode.DAILY_LIMIT, 15)
+        val tighterBlocked = AppRule("com.instagram.android", AppRuleMode.BLOCKED, 0)
+        val looser60m = AppRule("com.instagram.android", AppRuleMode.DAILY_LIMIT, 60)
+
+        // Tightening is allowed while Time Lock is active
+        assertFalse(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = AppRulePolicyEngine.isLooseningChange(existing30m, tighter15m),
+                effectiveNowMillis = t0 + 1_000L,
+            ),
         )
-        assertTrue(toDailyRes is AppRuleChangeResolution.SchedulePendingLoosening)
-        val pendingToDaily = (toDailyRes as AppRuleChangeResolution.SchedulePendingLoosening).pendingChange
-        assertFalse(pendingToDaily.isRemoval)
-        assertEquals(AppRuleMode.DAILY_LIMIT, pendingToDaily.targetMode)
-        assertEquals(45, pendingToDaily.targetLimitMinutes)
+        assertFalse(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = AppRulePolicyEngine.isLooseningChange(existing30m, tighterBlocked),
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+
+        // Loosening (raising limit, switching BLOCKED->DAILY_LIMIT, or removing rule) is blocked
+        assertTrue(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = AppRulePolicyEngine.isLooseningChange(existing30m, looser60m),
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+        assertTrue(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = AppRulePolicyEngine.isLooseningChange(tighterBlocked, existing30m),
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+        assertTrue(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = AppRulePolicyEngine.isLooseningChange(existing30m, null),
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun focusGuard_autoTimeOffDuringActiveWindowAppliesNormalFocusRulesAndBlocksSettings() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val allowed = setOf("com.google.android.calendar")
+        val ime = setOf("com.google.android.inputmethod.latin")
+        val resolvedDateSettings = setOf("com.oem.datecontrol")
+
+        // When AUTO_TIME is off AND a focus window is active, normal focus-window rules apply:
+        // Settings and restricted system packages MUST remain blocked (cannot open Settings to bypass focus).
+        listOf(
+            "com.android.settings",
+            "com.samsung.android.settings",
+            "com.oem.datecontrol",
+            "com.google.android.permissioncontroller",
+            "com.android.packageinstaller",
+            "com.google.android.youtube",
+        ).forEach { pkg ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                appBlockingEnabled = true,
+                autoTimeEnabled = false,
+                resolvedSettingsPackages = resolvedDateSettings,
+            )
+            assertTrue("Expected $pkg blocked when AUTO_TIME is off during active focus", decision.shouldBlock)
+            assertEquals(BlockReason.FOCUS_SESSION, decision.reason)
+        }
+
+        // Normal focus allowlist (permitted app + IME + SystemUI) stays allowed during the active window
+        listOf("com.google.android.calendar", "com.google.android.inputmethod.latin", "com.android.systemui").forEach { pkg ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                appBlockingEnabled = true,
+                autoTimeEnabled = false,
+                resolvedSettingsPackages = resolvedDateSettings,
+            )
+            assertFalse("Expected $pkg to stay allowed under focus-window rules", decision.shouldBlock)
+        }
+
+        // Once the focus window ends, fail-closed AUTO_TIME state allows exact Settings packages
+        // while blocking non-system apps (including previously permitted focus apps).
+        val settingsAfterWindow = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.settings",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = allowed,
+            activeImePackages = ime,
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = false,
+            resolvedSettingsPackages = resolvedDateSettings,
+        )
+        assertFalse("Settings must be reachable in fail-closed AUTO_TIME when no window is active", settingsAfterWindow.shouldBlock)
+
+        val calendarAfterWindow = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.google.android.calendar",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = allowed,
+            activeImePackages = ime,
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = false,
+            resolvedSettingsPackages = resolvedDateSettings,
+        )
+        assertTrue(calendarAfterWindow.shouldBlock)
+        assertEquals(BlockReason.AUTO_TIME_DISABLED, calendarAfterWindow.reason)
+    }
+
+    @Test
+    fun focusGuard_spoofedSettingsSuffixBlockedInFailClosedAutoTimeAndOnlyExactSettingsAllowed() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val resolvedOemSettings = setOf("com.oem.timesettings")
+
+        // Spoofed packages ending in .settings MUST NOT pass exact Settings allowlist in fail-closed AUTO_TIME
+        val spoofedPackages = listOf(
+            "com.evil.browser.settings",
+            "com.social.feed.settings",
+            "org.bypass.SETTINGS",
+        )
+        spoofedPackages.forEach { spoofed ->
+            assertFalse(
+                "Spoofed package $spoofed must not match isSettingsPackage",
+                FocusGuardEvaluator.isSettingsPackage(spoofed, resolvedOemSettings),
+            )
+            assertFalse(
+                "Spoofed package $spoofed must not be allowed in fail-closed auto-time",
+                FocusGuardEvaluator.isFailClosedAutoTimeAllowedPackage(
+                    packageName = spoofed,
+                    ownPackageName = ownPkg,
+                    resolvedSettingsPackages = resolvedOemSettings,
+                ),
+            )
+            val failClosedDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = spoofed,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = false,
+                resolvedSettingsPackages = resolvedOemSettings,
+            )
+            assertTrue("Spoofed $spoofed must be blocked when AUTO_TIME is off", failClosedDecision.shouldBlock)
+            assertEquals(BlockReason.AUTO_TIME_DISABLED, failClosedDecision.reason)
+
+            // Blocking side MUST still treat .settings suffix as restricted even if listed in allowedExternalPackages
+            assertTrue(
+                "Blocking side must still catch suffix $spoofed",
+                FocusGuardEvaluator.isSettingsOrRestrictedSystemPackage(spoofed, resolvedOemSettings),
+            )
+            val focusDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = spoofed,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf(spoofed),
+                activeImePackages = emptySet(),
+                isFocusActive = true,
+                appBlockingEnabled = true,
+                autoTimeEnabled = true,
+                resolvedSettingsPackages = resolvedOemSettings,
+            )
+            assertTrue("Blocking side must block spoofed $spoofed during focus", focusDecision.shouldBlock)
+            assertEquals(BlockReason.FOCUS_SESSION, focusDecision.reason)
+        }
+
+        // Exact known Settings + resolved ACTION_DATE_SETTINGS package ARE allowed in fail-closed AUTO_TIME
+        listOf("com.android.settings", "com.samsung.android.settings", "com.oem.timesettings").forEach { legit ->
+            assertTrue(FocusGuardEvaluator.isSettingsPackage(legit, resolvedOemSettings))
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = legit,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = false,
+                resolvedSettingsPackages = resolvedOemSettings,
+            )
+            assertFalse("Exact Settings package $legit must be allowed when AUTO_TIME is off and focus inactive", decision.shouldBlock)
+        }
+    }
+
+    @Test
+    fun foregroundUsageCache_extrapolatesWithElapsedRealtimeFreezesOnBackgroundAndScreenOffAndResetsAtMidnight() {
+        val cache = ForegroundUsageCache(cacheTtlMillis = 7_500L)
+        val pkg = "com.instagram.android"
+        val day1Midnight = 1_760_000_000_000L
+        val day2Midnight = day1Midnight + 24 * 60 * 60_000L
+
+        // Cold miss: returns 0L and requests background refresh
+        assertTrue(cache.needsRefresh(pkg, nowElapsedMillis = 10_000L, currentMidnightMillis = day1Midnight))
+        assertEquals(0L, cache.getEstimatedUsedMillis(pkg, nowElapsedMillis = 10_000L, currentMidnightMillis = day1Midnight))
+
+        // App becomes foreground and background IO query returns 10 minutes used at elapsed=10_000ms
+        cache.onForegroundPackageChanged(pkg, nowElapsedMillis = 10_000L, currentMidnightMillis = day1Midnight)
+        cache.updateFromQuery(
+            packageName = pkg,
+            queriedUsedMillis = 600_000L,
+            queryElapsedMillis = 10_000L,
+            dayMidnightMillis = day1Midnight,
+        )
+        assertFalse(cache.needsRefresh(pkg, nowElapsedMillis = 14_000L, currentMidnightMillis = day1Midnight))
+
+        // 4 seconds later while still in foreground -> extrapolates to 604_000ms without re-querying
         assertEquals(
-            t0 + 10_000L + AppRulePolicyEngine.LOOSENING_DELAY_MILLIS,
-            pendingToDaily.effectiveAtMillis,
+            604_000L,
+            cache.getEstimatedUsedMillis(pkg, nowElapsedMillis = 14_000L, currentMidnightMillis = day1Midnight),
         )
 
-        // Before 24h (23h 59m later): still BLOCKED, pending remains
-        val before24h = AppRulePolicyEngine.applyDuePendingChanges(
-            currentRules = listOf(blockedRule),
-            pendingChanges = listOf(pendingToDaily),
-            effectiveNowMillis = pendingToDaily.effectiveAtMillis - 60_000L,
+        // At TTL (7.5s later, elapsed=17_500ms) -> extrapolates to 607_500ms and flags needsRefresh=true
+        assertEquals(
+            607_500L,
+            cache.getEstimatedUsedMillis(pkg, nowElapsedMillis = 17_500L, currentMidnightMillis = day1Midnight),
         )
-        assertEquals(AppRuleMode.BLOCKED, before24h.rules.single().mode)
-        assertEquals(1, before24h.remainingPending.size)
-        assertTrue(before24h.appliedChanges.isEmpty())
+        assertTrue(cache.needsRefresh(pkg, nowElapsedMillis = 17_500L, currentMidnightMillis = day1Midnight))
 
-        // At 24h: switches to DAILY_LIMIT 45m and clears pending
-        val at24h = AppRulePolicyEngine.applyDuePendingChanges(
-            currentRules = listOf(blockedRule),
-            pendingChanges = listOf(pendingToDaily),
-            effectiveNowMillis = pendingToDaily.effectiveAtMillis,
+        // User switches away to another app at elapsed=18_000ms -> freezes at 608_000ms
+        cache.onForegroundPackageChanged("com.other.app", nowElapsedMillis = 18_000L, currentMidnightMillis = day1Midnight)
+        assertEquals(
+            608_000L,
+            cache.getEstimatedUsedMillis(pkg, nowElapsedMillis = 28_000L, currentMidnightMillis = day1Midnight),
         )
-        val rule45 = at24h.rules.single()
-        assertEquals(AppRuleMode.DAILY_LIMIT, rule45.mode)
-        assertEquals(45, rule45.limitMinutes)
-        assertTrue(at24h.remainingPending.isEmpty())
-        assertEquals(1, at24h.appliedChanges.size)
 
-        // 5. Raising limit (45m -> 90m) is loosening -> pending 24h change
-        val raiseTime = pendingToDaily.effectiveAtMillis + 5_000L
-        val raiseRes = AppRulePolicyEngine.resolveRuleChange(
-            packageName = pkg,
-            existing = rule45,
-            proposedMode = AppRuleMode.DAILY_LIMIT,
-            proposedLimitMinutes = 90,
-            effectiveNowMillis = raiseTime,
+        // User returns to pkg at elapsed=30_000ms, uses for 3s until screen off at 33_000ms -> 611_000ms
+        cache.onForegroundPackageChanged(pkg, nowElapsedMillis = 30_000L, currentMidnightMillis = day1Midnight)
+        assertEquals(
+            611_000L,
+            cache.getEstimatedUsedMillis(pkg, nowElapsedMillis = 33_000L, currentMidnightMillis = day1Midnight),
         )
-        assertTrue(raiseRes is AppRuleChangeResolution.SchedulePendingLoosening)
-        val pendingRaise = (raiseRes as AppRuleChangeResolution.SchedulePendingLoosening).pendingChange
-        assertEquals(90, pendingRaise.targetLimitMinutes)
-        assertEquals(raiseTime + AppRulePolicyEngine.LOOSENING_DELAY_MILLIS, pendingRaise.effectiveAtMillis)
+        cache.onScreenOff(nowElapsedMillis = 33_000L)
+        // Screen stays off for 10 minutes -> usage MUST remain frozen at 611_000ms
+        assertEquals(
+            611_000L,
+            cache.getEstimatedUsedMillis(pkg, nowElapsedMillis = 633_000L, currentMidnightMillis = day1Midnight),
+        )
 
-        // 6. Removing an app rule is loosening -> pending 24h change; once due, rule is deleted
-        val removeTime = raiseTime + 1_000L
-        val removeRes = AppRulePolicyEngine.resolveRuleChange(
-            packageName = pkg,
-            existing = rule45,
-            proposedMode = null,
-            proposedLimitMinutes = null,
-            effectiveNowMillis = removeTime,
-        )
-        assertTrue(removeRes is AppRuleChangeResolution.SchedulePendingLoosening)
-        val pendingRemove = (removeRes as AppRuleChangeResolution.SchedulePendingLoosening).pendingChange
-        assertTrue(pendingRemove.isRemoval)
-        assertEquals(removeTime + AppRulePolicyEngine.LOOSENING_DELAY_MILLIS, pendingRemove.effectiveAtMillis)
+        // Midnight rollover to day 2 -> resets estimate to 0L and marks stale for refresh
+        assertEquals(0L, cache.getEstimatedUsedMillis(pkg, nowElapsedMillis = 634_000L, currentMidnightMillis = day2Midnight))
+        assertTrue(cache.needsRefresh(pkg, nowElapsedMillis = 634_000L, currentMidnightMillis = day2Midnight))
+    }
 
-        val afterRemoveDue = AppRulePolicyEngine.applyDuePendingChanges(
-            currentRules = listOf(rule45),
-            pendingChanges = listOf(pendingRemove),
-            effectiveNowMillis = pendingRemove.effectiveAtMillis,
+    @Test
+    fun degradedMode_activeOnlyWhenAccessibilityOffAppBlockingOnAndAppRulesExist() {
+        assertFalse(FocusGuardEvaluator.isDegradedAppRulesMode(accessibilityRunning = true, appRuleCount = 0))
+        assertFalse(FocusGuardEvaluator.isDegradedAppRulesMode(accessibilityRunning = true, appRuleCount = 3))
+        assertFalse(FocusGuardEvaluator.isDegradedAppRulesMode(accessibilityRunning = false, appRuleCount = 0))
+        assertFalse(
+            FocusGuardEvaluator.isDegradedAppRulesMode(
+                accessibilityRunning = false,
+                appRuleCount = 3,
+                appBlockingEnabled = false,
+            ),
         )
-        assertTrue("Rule must be removed once 24h delay elapses", afterRemoveDue.rules.isEmpty())
-        assertTrue(afterRemoveDue.remainingPending.isEmpty())
+        assertTrue(FocusGuardEvaluator.isDegradedAppRulesMode(accessibilityRunning = false, appRuleCount = 1))
+        assertTrue(FocusGuardEvaluator.isDegradedAppRulesMode(accessibilityRunning = false, appRuleCount = 5))
+    }
+
+    @Test
+    fun customAllowedApps_includedInFocusAllowlistAndRestrictedPackagesFilteredOut() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val customApps = listOf(
+            com.example.data.CustomAllowedAppEntity("com.anki.flashcards", "AnkiDroid", 1_760_000_000_000L),
+            com.example.data.CustomAllowedAppEntity("com.android.settings", "Settings", 1_760_000_000_000L),
+            com.example.data.CustomAllowedAppEntity("com.spoof.settings", "Spoof", 1_760_000_000_000L),
+            com.example.data.CustomAllowedAppEntity("com.google.android.permissioncontroller", "Perm", 1_760_000_000_000L),
+            com.example.data.CustomAllowedAppEntity(ownPkg, "Vesper", 1_760_000_000_000L),
+            com.example.data.CustomAllowedAppEntity("android", "Android", 1_760_000_000_000L),
+        )
+        val merged = FocusGuardEvaluator.mergeCustomAllowedPackages(
+            basePackages = setOf("com.google.android.calendar"),
+            customAllowedApps = customApps,
+            ownPackageName = ownPkg,
+        )
+        assertTrue(merged.contains("com.google.android.calendar"))
+        assertTrue(merged.contains("com.anki.flashcards"))
+        assertFalse("Settings must never enter custom allowlist", merged.contains("com.android.settings"))
+        assertFalse("Spoofed .settings must never enter custom allowlist", merged.contains("com.spoof.settings"))
+        assertFalse("PermissionController must never enter custom allowlist", merged.contains("com.google.android.permissioncontroller"))
+        assertFalse("Own package should not be duplicated in external set", merged.contains(ownPkg))
+        assertFalse("android system package should not be in external set", merged.contains("android"))
+
+        // Allowed during an active focus window
+        val ankiDecision = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.anki.flashcards",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = merged,
+            activeImePackages = emptySet(),
+            isFocusActive = true,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+        )
+        assertFalse("Custom allowed app must be permitted during focus window", ankiDecision.shouldBlock)
+    }
+
+    @Test
+    fun customAllowedApps_blockedPerAppRuleWinsOverFocusAllowlistWhenAppBlockingEnabled() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val customPkg = "com.distracting.reader"
+        val mergedAllowlist = FocusGuardEvaluator.mergeCustomAllowedPackages(
+            basePackages = emptySet(),
+            customAllowedApps = listOf(
+                com.example.data.CustomAllowedAppEntity(customPkg, "Reader", 1_760_000_000_000L),
+            ),
+            ownPackageName = ownPkg,
+        )
+        val blockedRules = mapOf(
+            customPkg to AppRule(customPkg, AppRuleMode.BLOCKED, 0),
+        )
+
+        // When App blocking is ON, BLOCKED rule wins over focus allowlist!
+        val decisionWhenOn = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = customPkg,
+            ownPackageName = ownPkg,
+            allowedExternalPackages = mergedAllowlist,
+            activeImePackages = emptySet(),
+            isFocusActive = true,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = blockedRules,
+        )
+        assertTrue("BLOCKED app rule must win over focus allowlist when App blocking is on", decisionWhenOn.shouldBlock)
+        assertEquals(BlockReason.APP_RULE_BLOCKED, decisionWhenOn.reason)
+
+        // When App blocking is OFF, custom allowed app is permitted during the focus window
+        val decisionWhenOff = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = customPkg,
+            ownPackageName = ownPkg,
+            allowedExternalPackages = mergedAllowlist,
+            activeImePackages = emptySet(),
+            isFocusActive = true,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = blockedRules,
+        )
+        assertFalse("Custom allowed app should be permitted when App blocking is off", decisionWhenOff.shouldBlock)
+    }
+
+    @Test
+    fun customAllowedApps_addingIsLooseningAndRemovingIsTighteningUnderTimeLock() {
+        val t0 = 1_760_000_000_000L
+        val locked = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 5, effectiveNowMillis = t0)
+        // Adding a custom app widens focus access (loosening) -> blocked under Time Lock
+        assertTrue(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = true,
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+        // Removing a custom app narrows focus access (tightening) -> always allowed under Time Lock
+        assertFalse(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = false,
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun focusWindowEngine_computesNextUpcomingWindowAcrossSchedulesAndPrayers() {
+        val tz = TimeZone.getTimeZone("Asia/Riyadh")
+        val morningCal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.JULY, 10, 8, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val nowMillis = morningCal.timeInMillis
+
+        val lateSchedule = FocusScheduleEntity(
+            id = 1L,
+            label = "Evening Review",
+            hour24 = 20,
+            minute = 0,
+            durationMinutes = 60,
+            daysMask = "0,1,2,3,4,5,6",
+            isEnabled = true,
+        )
+        val earlySchedule = FocusScheduleEntity(
+            id = 2L,
+            label = "Midday Sprint",
+            hour24 = 10,
+            minute = 30,
+            durationMinutes = 45,
+            daysMask = "0,1,2,3,4,5,6",
+            isEnabled = true,
+        )
+
+        // With prayers off and autoStartSchedules off -> returns null
+        assertNull(
+            FocusWindowEngine.computeNextUpcomingWindow(
+                nowMillis = nowMillis,
+                schedules = listOf(lateSchedule, earlySchedule),
+                autoStartSchedules = false,
+                prayerSettings = PrayerSettings(enabled = false),
+                timeZone = tz,
+            ),
+        )
+
+        // Picks the earliest future schedule (10:30 before 20:00)
+        val earliestSchedule = FocusWindowEngine.computeNextUpcomingWindow(
+            nowMillis = nowMillis,
+            schedules = listOf(lateSchedule, earlySchedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            timeZone = tz,
+        )
+        assertNotNull(earliestSchedule)
+        assertEquals("Midday Sprint", earliestSchedule!!.title)
+        assertEquals(FocusWindowSource.SCHEDULE, earliestSchedule.source)
+        assertEquals(45 * 60_000L, earliestSchedule.endTimeMillis - earliestSchedule.startTimeMillis)
+
+        // When only an evening schedule (20:00) is enabled and prayers are enabled at 08:00,
+        // Dhuhr/Jumuah (~12:00 in Riyadh) arrives earlier than 20:00 -> picks prayer window!
+        val prayerSettings = PrayerSettings(
+            enabled = true,
+            latitude = 24.7136,
+            longitude = 46.6753,
+        )
+        val withPrayers = FocusWindowEngine.computeNextUpcomingWindow(
+            nowMillis = nowMillis,
+            schedules = listOf(lateSchedule),
+            autoStartSchedules = true,
+            prayerSettings = prayerSettings,
+            timeZone = tz,
+        )
+        assertNotNull(withPrayers)
+        assertEquals(FocusWindowSource.PRAYER, withPrayers!!.source)
+        assertTrue(withPrayers.startTimeMillis > nowMillis)
+    }
+
+    @Test
+    fun vesperNavRoutes_exposesExactlyFourTopLevelTabs() {
+        assertEquals(
+            listOf("focus", "plan", "apps", "settings"),
+            com.example.ui.navigation.VesperNavRoutes.TOP_LEVEL_TABS,
+        )
+        assertEquals("focus", com.example.ui.navigation.VesperNavRoutes.ROUTE_FOCUS)
+        assertEquals("plan", com.example.ui.navigation.VesperNavRoutes.ROUTE_PLAN)
+        assertEquals("apps", com.example.ui.navigation.VesperNavRoutes.ROUTE_APPS)
+        assertEquals("settings", com.example.ui.navigation.VesperNavRoutes.ROUTE_SETTINGS)
     }
 }
+
+

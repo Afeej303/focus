@@ -29,8 +29,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -56,12 +56,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.data.AllowedAppRuleEntity
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
-import com.example.data.PendingAppRuleChange
 import com.example.service.AppRulePolicyEngine
 import com.example.service.InstalledLauncherApp
+import com.example.ui.components.AddCustomAllowedAppButton
+import com.example.ui.components.CustomAllowedAppManagementRow
+import com.example.ui.components.CustomAllowedAppPickerDialog
 import com.example.ui.components.NeuDepth
+import com.example.ui.components.TimeLockNoticeBanner
+import com.example.ui.components.VesperToggleSwitch
+import com.example.ui.components.iconForAppKey
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
 import com.example.ui.state.VesperUiState
@@ -78,7 +84,6 @@ import com.example.ui.theme.VesperSurfaceContainerLow
 private enum class AppRulesFilter {
     ALL,
     ACTIVE,
-    PENDING,
 }
 
 @Composable
@@ -86,13 +91,17 @@ fun AppRulesScreen(
     uiState: VesperUiState,
     installedApps: List<InstalledLauncherApp>,
     usedTodayMillisByPackage: Map<String, Long>,
-    effectiveNowMillis: Long,
     onRefreshInstalledApps: () -> Unit,
+    onToggleAppBlocking: (Boolean) -> Unit,
     onRequestRuleChange: (packageName: String, mode: AppRuleMode?, limitMinutes: Int?) -> Unit,
-    onCancelPendingChange: (packageName: String) -> Unit,
+    onToggleAppPermitted: (AllowedAppRuleEntity) -> Unit = {},
+    onCycleAppMode: (AllowedAppRuleEntity) -> Unit = {},
+    onAddCustomAllowedApp: (String, String) -> Unit = { _, _ -> },
+    onRemoveCustomAllowedApp: (String) -> Unit = {},
+    onDismissTimeLockNotice: () -> Unit,
     onRequestUsageAccess: () -> Unit,
     onRequestAccessibilityGuard: () -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(Unit) {
@@ -102,18 +111,13 @@ fun AppRulesScreen(
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(AppRulesFilter.ALL) }
     var editingApp by remember { mutableStateOf<InstalledLauncherApp?>(null) }
+    var showCustomAppPicker by remember { mutableStateOf(false) }
 
     val rulesByPackage = remember(uiState.packageRules) {
         uiState.packageRules.associateBy { it.packageName }
     }
-    val pendingByPackage = remember(uiState.pendingAppRuleChanges) {
-        uiState.pendingAppRuleChanges.associateBy { it.packageName }
-    }
-    val appNamesByPackage = remember(installedApps) {
-        installedApps.associate { it.packageName to it.appName }
-    }
 
-    val filteredApps = remember(installedApps, searchQuery, activeFilter, rulesByPackage, pendingByPackage) {
+    val filteredApps = remember(installedApps, searchQuery, activeFilter, rulesByPackage) {
         val query = searchQuery.trim().lowercase()
         installedApps
             .filter { app ->
@@ -124,12 +128,10 @@ fun AppRulesScreen(
                 when (activeFilter) {
                     AppRulesFilter.ALL -> true
                     AppRulesFilter.ACTIVE -> rulesByPackage.containsKey(app.packageName)
-                    AppRulesFilter.PENDING -> pendingByPackage.containsKey(app.packageName)
                 }
             }
             .sortedWith(
                 compareByDescending<InstalledLauncherApp> { rulesByPackage.containsKey(it.packageName) }
-                    .thenByDescending { pendingByPackage.containsKey(it.packageName) }
                     .thenBy { it.appName.lowercase() },
             )
     }
@@ -156,45 +158,112 @@ fun AppRulesScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .testTag("app_rules_back_button")
-                            .minimumInteractiveComponentSize()
-                            .size(48.dp)
-                            .neuRaised(
-                                cornerRadius = 24.dp,
-                                backgroundColor = VesperSurfaceContainer,
-                                depth = NeuDepth.RaisedSmall,
+                    if (onBack != null) {
+                        Box(
+                            modifier = Modifier
+                                .testTag("app_rules_back_button")
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .neuRaised(
+                                    cornerRadius = 24.dp,
+                                    backgroundColor = VesperSurfaceContainer,
+                                    depth = NeuDepth.RaisedSmall,
+                                )
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(color = VesperPrimary),
+                                    role = Role.Button,
+                                    onClick = onBack,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.app_rules_back_cd),
+                                tint = VesperOnSurface,
+                                modifier = Modifier.size(20.dp),
                             )
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(color = VesperPrimary),
-                                role = Role.Button,
-                                onClick = onBack,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.app_rules_back_cd),
-                            tint = VesperOnSurface,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        }
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.app_rules_title),
+                            text = stringResource(
+                                if (onBack == null) R.string.apps_tab_title else R.string.app_rules_title,
+                            ),
                             style = MaterialTheme.typography.headlineMedium,
                             color = VesperOnSurface,
                         )
                         Text(
-                            text = stringResource(R.string.app_rules_subtitle),
+                            text = stringResource(
+                                if (onBack == null) R.string.apps_tab_subtitle else R.string.app_rules_subtitle,
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = VesperOnSurfaceVariant,
                         )
                     }
+                }
+            }
+
+            if (uiState.timeLockNotice != null) {
+                item(key = "app_rules_time_lock_notice") {
+                    TimeLockNoticeBanner(
+                        message = uiState.timeLockNotice,
+                        onDismiss = onDismissTimeLockNotice,
+                    )
+                }
+            }
+
+            item(key = "app_blocking_master_switch") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("app_blocking_master_card")
+                        .neuRaised(
+                            cornerRadius = 20.dp,
+                            backgroundColor = VesperSurfaceContainer,
+                            depth = NeuDepth.RaisedSmall,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.app_blocking_switch_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = VesperOnSurface,
+                            )
+                            if (uiState.isTimeLockActive && uiState.preferences.appBlockingEnabled) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = stringResource(R.string.time_lock_locked_cd),
+                                    tint = VesperPrimary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.app_blocking_switch_desc),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VesperOnSurfaceVariant,
+                        )
+                    }
+                    VesperToggleSwitch(
+                        checked = uiState.preferences.appBlockingEnabled,
+                        onCheckedChange = { onToggleAppBlocking(!uiState.preferences.appBlockingEnabled) },
+                        modifier = Modifier.testTag("app_blocking_master_toggle"),
+                    )
                 }
             }
 
@@ -220,42 +289,6 @@ fun AppRulesScreen(
                             )
                         }
                     }
-                }
-            }
-
-            if (uiState.pendingAppRuleChanges.isNotEmpty()) {
-                item(key = "pending_changes_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.app_rules_pending_section),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = VesperOnSurface,
-                        )
-                        Text(
-                            text = stringResource(
-                                R.string.app_rules_pending_count,
-                                uiState.pendingAppRuleChanges.size,
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VesperPrimary,
-                        )
-                    }
-                }
-
-                items(
-                    items = uiState.pendingAppRuleChanges,
-                    key = { "pending_${it.packageName}" },
-                ) { pending ->
-                    PendingRuleChangeCard(
-                        pending = pending,
-                        appName = appNamesByPackage[pending.packageName] ?: pending.packageName,
-                        effectiveNowMillis = effectiveNowMillis,
-                        onCancel = { onCancelPendingChange(pending.packageName) },
-                    )
                 }
             }
 
@@ -325,17 +358,6 @@ fun AppRulesScreen(
                             onClick = { activeFilter = AppRulesFilter.ACTIVE },
                             testTag = "app_rules_filter_active",
                         )
-                        if (uiState.pendingAppRuleChanges.isNotEmpty()) {
-                            FilterChipPill(
-                                label = stringResource(
-                                    R.string.app_rules_filter_pending,
-                                    uiState.pendingAppRuleChanges.size,
-                                ),
-                                selected = activeFilter == AppRulesFilter.PENDING,
-                                onClick = { activeFilter = AppRulesFilter.PENDING },
-                                testTag = "app_rules_filter_pending",
-                            )
-                        }
                     }
                 }
             }
@@ -365,18 +387,73 @@ fun AppRulesScreen(
                     key = { it.packageName },
                 ) { app ->
                     val rule = rulesByPackage[app.packageName]
-                    val pending = pendingByPackage[app.packageName]
                     val usedMillis = usedTodayMillisByPackage[app.packageName] ?: 0L
                     InstalledAppRuleRow(
                         app = app,
                         rule = rule,
-                        pending = pending,
                         usedTodayMillis = usedMillis,
                         hasUsageAccess = uiState.hasUsageAccessPermission,
-                        effectiveNowMillis = effectiveNowMillis,
+                        isTimeLockActive = uiState.isTimeLockActive,
                         onClick = { editingApp = app },
                     )
                 }
+            }
+
+            item(key = "focus_allowlist_section_header") {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = stringResource(R.string.apps_tab_focus_allowlist_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = VesperOnSurface,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.rules_permitted_badge,
+                                uiState.permittedAppRules.size + uiState.customAllowedApps.size,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VesperPrimary,
+                        )
+                    }
+                    AddCustomAllowedAppButton(
+                        isTimeLockActive = uiState.isTimeLockActive,
+                        onClick = {
+                            onRefreshInstalledApps()
+                            showCustomAppPicker = true
+                        },
+                    )
+                }
+            }
+
+            items(
+                items = uiState.allAppRules,
+                key = { "allowlist_builtin_${it.id}" },
+            ) { rule ->
+                FocusAllowlistBuiltInRow(
+                    rule = rule,
+                    isLockedByTimeLock = uiState.isTimeLockActive && !rule.isPermitted,
+                    onTogglePermitted = { onToggleAppPermitted(rule) },
+                    onCycleMode = { onCycleAppMode(rule) },
+                )
+            }
+
+            items(
+                items = uiState.customAllowedApps,
+                key = { "allowlist_custom_${it.packageName}" },
+            ) { customApp ->
+                val hasBlockedConflict = uiState.preferences.appBlockingEnabled &&
+                    rulesByPackage[customApp.packageName]?.mode == AppRuleMode.BLOCKED
+                CustomAllowedAppManagementRow(
+                    app = customApp,
+                    isOverriddenByBlockedRule = hasBlockedConflict,
+                    onRemove = { onRemoveCustomAllowedApp(customApp.packageName) },
+                )
             }
 
             item(key = "bottom_spacer") {
@@ -390,13 +467,109 @@ fun AppRulesScreen(
         AppRuleEditorDialog(
             app = targetApp,
             existingRule = rulesByPackage[targetApp.packageName],
-            existingPending = pendingByPackage[targetApp.packageName],
-            effectiveNowMillis = effectiveNowMillis,
+            isTimeLockActive = uiState.isTimeLockActive,
             onDismiss = { editingApp = null },
             onConfirm = { mode, limitMinutes ->
                 onRequestRuleChange(targetApp.packageName, mode, limitMinutes)
                 editingApp = null
             },
+        )
+    }
+
+    if (showCustomAppPicker) {
+        CustomAllowedAppPickerDialog(
+            installedApps = installedApps,
+            existingCustomPackages = uiState.customAllowedApps.map { it.packageName }.toSet(),
+            packageRulesByPackage = rulesByPackage,
+            appBlockingEnabled = uiState.preferences.appBlockingEnabled,
+            isTimeLockActive = uiState.isTimeLockActive,
+            onConfirmAdd = { app -> onAddCustomAllowedApp(app.packageName, app.appName) },
+            onDismiss = { showCustomAppPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun FocusAllowlistBuiltInRow(
+    rule: AllowedAppRuleEntity,
+    isLockedByTimeLock: Boolean,
+    onTogglePermitted: () -> Unit,
+    onCycleMode: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rule_app_card_${rule.iconKey}")
+            .neuRaised(
+                cornerRadius = 20.dp,
+                backgroundColor = VesperSurfaceContainer,
+                depth = NeuDepth.RaisedSmall,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(color = VesperPrimary),
+                    onClick = onCycleMode,
+                )
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .neuPressed(
+                        cornerRadius = 8.dp,
+                        backgroundColor = VesperSurfaceContainerLow,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = iconForAppKey(rule.iconKey),
+                    contentDescription = rule.appName,
+                    tint = if (rule.isPermitted) VesperPrimary else VesperOnSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = rule.appName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (rule.isPermitted) VesperOnSurface else VesperOnSurfaceVariant,
+                    )
+                    if (isLockedByTimeLock) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = stringResource(R.string.time_lock_locked_cd),
+                            tint = VesperPrimary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = rule.permissionMode,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (rule.isPermitted) VesperPrimary else VesperOnSurfaceVariant,
+                )
+            }
+        }
+
+        VesperToggleSwitch(
+            checked = rule.isPermitted,
+            onCheckedChange = onTogglePermitted,
+            modifier = Modifier.testTag("rule_app_toggle_${rule.iconKey}"),
         )
     }
 }
@@ -462,92 +635,6 @@ private fun CompactPermissionBanner(
 }
 
 @Composable
-private fun PendingRuleChangeCard(
-    pending: PendingAppRuleChange,
-    appName: String,
-    effectiveNowMillis: Long,
-    onCancel: () -> Unit,
-) {
-    val changeSummary = when {
-        pending.isRemoval || pending.targetMode == null ->
-            stringResource(R.string.app_rules_pending_removing)
-        pending.targetMode == AppRuleMode.DAILY_LIMIT ->
-            stringResource(R.string.app_rules_pending_daily_limit, pending.targetLimitMinutes ?: 30)
-        else ->
-            stringResource(R.string.app_rules_mode_blocked)
-    }
-    val remainingLabel = formatPendingRemaining(pending.effectiveAtMillis, effectiveNowMillis)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("pending_rule_card_${pending.packageName}")
-            .neuPressed(
-                cornerRadius = 20.dp,
-                backgroundColor = VesperSurfaceContainerLow,
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Schedule,
-                contentDescription = null,
-                tint = VesperPrimary,
-                modifier = Modifier.size(20.dp),
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = appName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = VesperOnSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = changeSummary,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VesperPrimary,
-                )
-                Text(
-                    text = stringResource(R.string.app_rules_pending_effective_in, remainingLabel),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VesperOnSurfaceVariant,
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .testTag("cancel_pending_${pending.packageName}")
-                .minimumInteractiveComponentSize()
-                .neuRaised(
-                    cornerRadius = 999.dp,
-                    backgroundColor = VesperSurfaceContainer,
-                    depth = NeuDepth.RaisedSmall,
-                )
-                .clip(CircleShape)
-                .clickable(onClick = onCancel)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.app_rules_cancel_pending),
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnSurface,
-            )
-        }
-    }
-}
-
-@Composable
 private fun FilterChipPill(
     label: String,
     selected: Boolean,
@@ -589,22 +676,17 @@ private fun FilterChipPill(
 private fun InstalledAppRuleRow(
     app: InstalledLauncherApp,
     rule: AppRule?,
-    pending: PendingAppRuleChange?,
     usedTodayMillis: Long,
     hasUsageAccess: Boolean,
-    effectiveNowMillis: Long,
+    isTimeLockActive: Boolean,
     onClick: () -> Unit,
 ) {
     val usedMinutes = (usedTodayMillis / 60_000L).toInt().coerceAtLeast(0)
+    val limitReached = rule?.mode == AppRuleMode.DAILY_LIMIT &&
+        AppRulePolicyEngine.isDailyLimitReached(usedTodayMillis, rule.limitMinutes)
     val badgeColor = when (rule?.mode) {
         AppRuleMode.BLOCKED -> VesperError
-        AppRuleMode.DAILY_LIMIT -> {
-            if (AppRulePolicyEngine.isDailyLimitReached(usedTodayMillis, rule.limitMinutes)) {
-                VesperError
-            } else {
-                VesperPrimary
-            }
-        }
+        AppRuleMode.DAILY_LIMIT -> if (limitReached) VesperError else VesperPrimary
         null -> VesperOnSurfaceVariant
     }
 
@@ -620,7 +702,7 @@ private fun InstalledAppRuleRow(
         null -> stringResource(R.string.app_rules_mode_none)
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("installed_app_row_${app.packageName}")
@@ -637,86 +719,117 @@ private fun InstalledAppRuleRow(
                 onClick = onClick,
             )
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(42.dp)
-                    .neuPressed(
-                        cornerRadius = 10.dp,
-                        backgroundColor = VesperSurfaceContainerLow,
-                    ),
-                contentAlignment = Alignment.Center,
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (app.iconBitmap != null) {
-                    Image(
-                        bitmap = app.iconBitmap,
-                        contentDescription = app.appName,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(6.dp)),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Apps,
-                        contentDescription = app.appName,
-                        tint = VesperOnSurfaceVariant,
-                        modifier = Modifier.size(22.dp),
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .neuPressed(
+                            cornerRadius = 10.dp,
+                            backgroundColor = VesperSurfaceContainerLow,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (app.iconBitmap != null) {
+                        Image(
+                            bitmap = app.iconBitmap,
+                            contentDescription = app.appName,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(6.dp)),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Apps,
+                            contentDescription = app.appName,
+                            tint = VesperOnSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
-            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = app.appName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = VesperOnSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = badgeColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (pending != null) {
-                    val rem = formatPendingRemaining(pending.effectiveAtMillis, effectiveNowMillis)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = app.appName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = VesperOnSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isTimeLockActive && rule != null) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = stringResource(R.string.time_lock_locked_cd),
+                                tint = VesperPrimary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
                     Text(
-                        text = stringResource(R.string.app_rules_row_pending_pill, rem),
+                        text = statusLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = VesperPrimary,
+                        color = badgeColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+
+            Box(
+                modifier = Modifier
+                    .neuPressed(
+                        cornerRadius = 999.dp,
+                        backgroundColor = VesperSurfaceContainerLow,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        if (rule != null) R.string.app_rules_edit_cta else R.string.app_rules_set_cta,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (rule != null) VesperPrimary else VesperOnSurfaceVariant,
+                )
+            }
         }
 
-        Box(
-            modifier = Modifier
-                .neuPressed(
-                    cornerRadius = 999.dp,
-                    backgroundColor = VesperSurfaceContainerLow,
+        if (rule?.mode == AppRuleMode.DAILY_LIMIT && hasUsageAccess) {
+            val limitMillis = AppRulePolicyEngine.dailyLimitMillis(rule.limitMinutes)
+            val fraction = if (limitMillis <= 0L) 1f else (usedTodayMillis.toFloat() / limitMillis.toFloat()).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .neuPressed(
+                        cornerRadius = 999.dp,
+                        backgroundColor = VesperSurfaceContainerLow,
+                    ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(if (limitReached) VesperError else VesperPrimary),
                 )
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-            Text(
-                text = stringResource(
-                    if (rule != null) R.string.app_rules_edit_cta else R.string.app_rules_set_cta,
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (rule != null) VesperPrimary else VesperOnSurfaceVariant,
-            )
+            }
         }
     }
 }
@@ -726,8 +839,7 @@ private fun InstalledAppRuleRow(
 private fun AppRuleEditorDialog(
     app: InstalledLauncherApp,
     existingRule: AppRule?,
-    existingPending: PendingAppRuleChange?,
-    effectiveNowMillis: Long,
+    isTimeLockActive: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (mode: AppRuleMode?, limitMinutes: Int?) -> Unit,
 ) {
@@ -746,7 +858,9 @@ private fun AppRuleEditorDialog(
         )
     }
     val isLoosening = AppRulePolicyEngine.isLooseningChange(existingRule, proposedRule)
-    val isUnchanged = existingRule == proposedRule && existingPending == null
+    val isBlockedByTimeLock = isTimeLockActive && isLoosening
+    val isUnchanged = existingRule == proposedRule
+    val canSave = !isUnchanged && !isBlockedByTimeLock
 
     val limitPresets = listOf(5, 15, 30, 45, 60, 90, 120)
 
@@ -809,7 +923,6 @@ private fun AppRuleEditorDialog(
                 }
             }
 
-            // Mode selector: No rule | Blocked | Daily limit
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -921,28 +1034,25 @@ private fun AppRuleEditorDialog(
                 }
             }
 
-            // Policy banner explaining immediate tightening vs 24h loosening delay
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .neuPressed(
-                        cornerRadius = 16.dp,
-                        backgroundColor = VesperSurfaceContainerLow,
+            if (isTimeLockActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .neuPressed(
+                            cornerRadius = 16.dp,
+                            backgroundColor = VesperSurfaceContainerLow,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (isBlockedByTimeLock) R.string.app_rules_time_lock_loosening_blocked
+                            else R.string.app_rules_tightening_immediate_notice,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isBlockedByTimeLock) VesperError else VesperSuccess,
                     )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = when {
-                        isLoosening -> stringResource(R.string.app_rules_loosening_delay_notice)
-                        existingPending != null && !isLoosening -> {
-                            val rem = formatPendingRemaining(existingPending.effectiveAtMillis, effectiveNowMillis)
-                            stringResource(R.string.app_rules_tightening_cancels_pending, rem)
-                        }
-                        else -> stringResource(R.string.app_rules_tightening_immediate_notice)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isLoosening) VesperPrimary else VesperSuccess,
-                )
+                }
             }
 
             Row(
@@ -977,11 +1087,11 @@ private fun AppRuleEditorDialog(
                         .minimumInteractiveComponentSize()
                         .neuRaised(
                             cornerRadius = 18.dp,
-                            backgroundColor = if (isUnchanged) VesperSurfaceContainer else VesperPrimary,
+                            backgroundColor = if (canSave) VesperPrimary else VesperSurfaceContainer,
                             depth = NeuDepth.RaisedSmall,
                         )
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable(enabled = !isUnchanged) {
+                        .clickable(enabled = canSave) {
                             onConfirm(
                                 selectedMode,
                                 if (selectedMode == AppRuleMode.DAILY_LIMIT) limitMinutes else null,
@@ -992,11 +1102,11 @@ private fun AppRuleEditorDialog(
                 ) {
                     Text(
                         text = stringResource(
-                            if (isLoosening) R.string.app_rules_schedule_24h_cta
+                            if (isBlockedByTimeLock) R.string.time_lock_locked_cta
                             else R.string.app_rules_apply_now_cta,
                         ),
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (isUnchanged) VesperOnSurfaceVariant else VesperOnPrimary,
+                        color = if (canSave) VesperOnPrimary else VesperOnSurfaceVariant,
                     )
                 }
             }

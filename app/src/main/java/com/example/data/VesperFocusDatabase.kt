@@ -13,9 +13,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FocusScheduleEntity::class,
         AllowedAppRuleEntity::class,
         AppRule::class,
-        PendingAppRuleChange::class,
+        CustomAllowedAppEntity::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(AppRuleConverters::class)
@@ -54,6 +54,27 @@ abstract class VesperFocusDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `pending_app_rule_changes`")
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `custom_allowed_apps` (
+                        `packageName` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `addedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`packageName`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): VesperFocusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -61,7 +82,7 @@ abstract class VesperFocusDatabase : RoomDatabase() {
                     VesperFocusDatabase::class.java,
                     "vesper_focus.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

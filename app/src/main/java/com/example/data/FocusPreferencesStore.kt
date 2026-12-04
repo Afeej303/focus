@@ -16,6 +16,9 @@ import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
 import com.example.service.FocusWindowEngine
 import com.example.service.PersistedManualWindow
+import com.example.service.TimeLockEngine
+import com.example.service.TimeLockMode
+import com.example.service.TimeLockState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.TimeZone
@@ -27,7 +30,7 @@ data class FocusPreferences(
     val blockNotifications: Boolean = true,
     val dimLockScreen: Boolean = true,
     val autoStartSchedules: Boolean = true,
-    val antiBypassGuardEnabled: Boolean = true,
+    val appBlockingEnabled: Boolean = true,
     val pinnedTimeZoneId: String = "",
     val activeSessionTitle: String = "Deep Work",
     val activeSessionMaxSeconds: Int = 45 * 60,
@@ -42,7 +45,7 @@ class FocusPreferencesStore(private val context: Context) {
         val BLOCK_NOTIFICATIONS = booleanPreferencesKey("block_notifications")
         val DIM_LOCK_SCREEN = booleanPreferencesKey("dim_lock_screen")
         val AUTO_START_SCHEDULES = booleanPreferencesKey("auto_start_schedules")
-        val ANTI_BYPASS_GUARD_ENABLED = booleanPreferencesKey("anti_bypass_guard_enabled")
+        val APP_BLOCKING_ENABLED = booleanPreferencesKey("app_blocking_enabled")
         val PINNED_TIMEZONE_ID = stringPreferencesKey("pinned_timezone_id")
         val ACTIVE_SESSION_TITLE = stringPreferencesKey("active_session_title")
         val ACTIVE_SESSION_MAX_SECONDS = intPreferencesKey("active_session_max_seconds")
@@ -78,6 +81,15 @@ class FocusPreferencesStore(private val context: Context) {
         val PRAYER_ISHA_ENABLED = booleanPreferencesKey("prayer_isha_enabled")
         val PRAYER_ISHA_DURATION = intPreferencesKey("prayer_isha_duration")
         val PRAYER_JUMUAH_DURATION = intPreferencesKey("prayer_jumuah_duration")
+
+        // Opt-in Time Lock (1–90 days)
+        val TIME_LOCK_MODE = stringPreferencesKey("time_lock_mode")
+        val TIME_LOCK_UNTIL_MILLIS = longPreferencesKey("time_lock_until_millis")
+        val TIME_LOCK_HASH_HEX = stringPreferencesKey("time_lock_hash_hex")
+        val TIME_LOCK_SALT_HEX = stringPreferencesKey("time_lock_salt_hex")
+        val TIME_LOCK_ITERATIONS = intPreferencesKey("time_lock_iterations")
+        val TIME_LOCK_FAILED_ATTEMPTS = intPreferencesKey("time_lock_failed_attempts")
+        val TIME_LOCK_LOCKOUT_UNTIL_MILLIS = longPreferencesKey("time_lock_lockout_until_millis")
     }
 
     val preferencesFlow: Flow<FocusPreferences> = context.focusDataStore.data.map { prefs ->
@@ -87,13 +99,25 @@ class FocusPreferencesStore(private val context: Context) {
             blockNotifications = prefs[Keys.BLOCK_NOTIFICATIONS] ?: true,
             dimLockScreen = prefs[Keys.DIM_LOCK_SCREEN] ?: true,
             autoStartSchedules = prefs[Keys.AUTO_START_SCHEDULES] ?: true,
-            antiBypassGuardEnabled = prefs[Keys.ANTI_BYPASS_GUARD_ENABLED] ?: true,
+            appBlockingEnabled = prefs[Keys.APP_BLOCKING_ENABLED] ?: true,
             pinnedTimeZoneId = prefs[Keys.PINNED_TIMEZONE_ID].orEmpty(),
             activeSessionTitle = prefs[Keys.ACTIVE_SESSION_TITLE] ?: "Deep Work",
             activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: (45 * 60),
             activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: (23 * 60 + 40),
             activeSessionUntilLabel = prefs[Keys.ACTIVE_SESSION_UNTIL_LABEL] ?: "Until 09:00 AM",
             focusNotesText = prefs[Keys.FOCUS_NOTES_TEXT] ?: "",
+        )
+    }
+
+    val timeLockFlow: Flow<TimeLockState> = context.focusDataStore.data.map { prefs ->
+        TimeLockState(
+            mode = TimeLockMode.fromNameOrDefault(prefs[Keys.TIME_LOCK_MODE]),
+            lockedUntilMillis = prefs[Keys.TIME_LOCK_UNTIL_MILLIS] ?: 0L,
+            passwordHashHex = prefs[Keys.TIME_LOCK_HASH_HEX].orEmpty(),
+            passwordSaltHex = prefs[Keys.TIME_LOCK_SALT_HEX].orEmpty(),
+            passwordIterations = prefs[Keys.TIME_LOCK_ITERATIONS] ?: TimeLockEngine.DEFAULT_PBKDF2_ITERATIONS,
+            failedAttempts = prefs[Keys.TIME_LOCK_FAILED_ATTEMPTS] ?: 0,
+            lockoutUntilMillis = prefs[Keys.TIME_LOCK_LOCKOUT_UNTIL_MILLIS] ?: 0L,
         )
     }
 
@@ -186,9 +210,21 @@ class FocusPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun setAntiBypassGuardEnabled(enabled: Boolean) {
+    suspend fun setAppBlockingEnabled(enabled: Boolean) {
         context.focusDataStore.edit { prefs ->
-            prefs[Keys.ANTI_BYPASS_GUARD_ENABLED] = enabled
+            prefs[Keys.APP_BLOCKING_ENABLED] = enabled
+        }
+    }
+
+    suspend fun saveTimeLockState(state: TimeLockState) {
+        context.focusDataStore.edit { prefs ->
+            prefs[Keys.TIME_LOCK_MODE] = state.mode.name
+            prefs[Keys.TIME_LOCK_UNTIL_MILLIS] = state.lockedUntilMillis
+            prefs[Keys.TIME_LOCK_HASH_HEX] = state.passwordHashHex
+            prefs[Keys.TIME_LOCK_SALT_HEX] = state.passwordSaltHex
+            prefs[Keys.TIME_LOCK_ITERATIONS] = state.passwordIterations
+            prefs[Keys.TIME_LOCK_FAILED_ATTEMPTS] = state.failedAttempts
+            prefs[Keys.TIME_LOCK_LOCKOUT_UNTIL_MILLIS] = state.lockoutUntilMillis
         }
     }
 

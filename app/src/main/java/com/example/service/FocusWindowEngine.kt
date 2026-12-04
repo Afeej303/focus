@@ -29,6 +29,16 @@ data class ActiveFocusWindow(
 }
 
 /**
+ * Earliest future scheduled or prayer focus window relative to a given instant.
+ */
+data class UpcomingFocusWindow(
+    val title: String,
+    val startTimeMillis: Long,
+    val endTimeMillis: Long,
+    val source: FocusWindowSource,
+)
+
+/**
  * Persisted DataStore state for a manual focus window and the always-on monotonic clock anchor
  * used to detect wall-clock tampering before or during any focus window.
  */
@@ -484,6 +494,92 @@ object FocusWindowEngine {
         return ((remainingMillis + 999L) / 1_000L).toInt()
     }
 
+    /**
+     * Finds the earliest upcoming scheduled or prayer focus window whose start time is strictly
+     * after [nowMillis] in the pinned [timeZone]. Returns null if no schedules or prayers are active.
+     */
+    fun computeNextUpcomingWindow(
+        nowMillis: Long,
+        schedules: List<FocusScheduleEntity>,
+        autoStartSchedules: Boolean,
+        prayerSettings: PrayerSettings,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): UpcomingFocusWindow? {
+        var earliest: UpcomingFocusWindow? = null
+
+        fun consider(candidate: UpcomingFocusWindow) {
+            if (candidate.startTimeMillis <= nowMillis) return
+            val current = earliest
+            if (current == null || candidate.startTimeMillis < current.startTimeMillis) {
+                earliest = candidate
+            }
+        }
+
+        val baseCal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+        }
+
+        if (autoStartSchedules) {
+            schedules
+                .filter { it.isEnabled && it.activeDays.isNotEmpty() }
+                .forEach { schedule ->
+                    val durationMillis = schedule.durationMinutes.coerceIn(1, MAX_WINDOW_MINUTES) * 60_000L
+                    for (dayOffset in 0..7) {
+                        val probe = (baseCal.clone() as Calendar).apply {
+                            add(Calendar.DAY_OF_YEAR, dayOffset)
+                            set(Calendar.HOUR_OF_DAY, schedule.hour24.coerceIn(0, 23))
+                            set(Calendar.MINUTE, schedule.minute.coerceIn(0, 59))
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        val dayIndex = calendarDayToMaskIndex(probe.get(Calendar.DAY_OF_WEEK))
+                        if (dayIndex !in schedule.activeDays) continue
+                        val startMillis = probe.timeInMillis
+                        if (startMillis > nowMillis) {
+                            consider(
+                                UpcomingFocusWindow(
+                                    title = schedule.label.ifBlank { "Focus Session" },
+                                    startTimeMillis = startMillis,
+                                    endTimeMillis = startMillis + durationMillis,
+                                    source = FocusWindowSource.SCHEDULE,
+                                ),
+                            )
+                            break
+                        }
+                    }
+                }
+        }
+
+        if (prayerSettings.enabled) {
+            val offsetMillis = prayerSettings.offsetMinutes.coerceIn(-15, 15) * 60_000L
+            for (dayOffset in 0..1) {
+                val probe = (baseCal.clone() as Calendar).apply {
+                    add(Calendar.DAY_OF_YEAR, dayOffset)
+                }
+                val isFriday = probe.get(Calendar.DAY_OF_WEEK) == Calendar.FRIDAY
+                val prayerTimes = AdhanPrayerCalculator.computePrayerTimesForCalendar(probe, prayerSettings)
+                PrayerName.entries.forEach { prayer ->
+                    if (!prayerSettings.isPrayerEnabled(prayer)) return@forEach
+                    val startMillis = AdhanPrayerCalculator.adhanMillisFor(prayerTimes, prayer) + offsetMillis
+                    if (startMillis > nowMillis) {
+                        val durationMillis = prayerSettings.durationFor(prayer, isFriday)
+                            .coerceIn(1, MAX_WINDOW_MINUTES) * 60_000L
+                        consider(
+                            UpcomingFocusWindow(
+                                title = prayerSettings.sessionTitleFor(prayer, isFriday),
+                                startTimeMillis = startMillis,
+                                endTimeMillis = startMillis + durationMillis,
+                                source = FocusWindowSource.PRAYER,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        return earliest
+    }
+
     fun calendarDayToMaskIndex(dayOfWeek: Int): Int = when (dayOfWeek) {
         Calendar.MONDAY -> 0
         Calendar.TUESDAY -> 1
@@ -495,3 +591,4 @@ object FocusWindowEngine {
         else -> 0
     }
 }
+

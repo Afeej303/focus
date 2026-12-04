@@ -7,11 +7,11 @@ import com.example.R
 import com.example.data.AllowedAppRuleEntity
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
+import com.example.data.CustomAllowedAppEntity
 import com.example.data.FocusPreferences
 import com.example.data.FocusPreferencesStore
 import com.example.data.FocusRepository
 import com.example.data.FocusScheduleEntity
-import com.example.data.PendingAppRuleChange
 import com.example.data.VesperFocusDatabase
 import com.example.prayer.AdhanPrayerCalculator
 import com.example.prayer.PrayerAsrMadhab
@@ -21,12 +21,16 @@ import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
 import com.example.prayer.PrayerTimeSlot
 import com.example.service.AppBlockNotice
+import com.example.service.AppRulePolicyEngine
+import com.example.service.EarlyUnlockResult
 import com.example.service.FocusGuardEvaluator
 import com.example.service.FocusScheduleScheduler
 import com.example.service.FocusSessionController
 import com.example.service.FocusWindowEngine
 import com.example.service.InstalledLauncherApp
 import com.example.service.InstalledLauncherAppsLoader
+import com.example.service.TimeLockEngine
+import com.example.service.TimeLockState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,6 +41,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class AmbientTrack(val id: String) {
     NONE("none"),
@@ -73,13 +80,18 @@ data class VesperUiState(
     val schedules: List<FocusScheduleEntity> = emptyList(),
     val allAppRules: List<AllowedAppRuleEntity> = emptyList(),
     val permittedAppRules: List<AllowedAppRuleEntity> = emptyList(),
+    val customAllowedApps: List<CustomAllowedAppEntity> = emptyList(),
     val packageRules: List<AppRule> = emptyList(),
-    val pendingAppRuleChanges: List<PendingAppRuleChange> = emptyList(),
     val appBlockNotice: AppBlockNotice? = null,
     val preferences: FocusPreferences = FocusPreferences(),
+    val timeLockState: TimeLockState = TimeLockState(),
+    val timeLockNotice: String? = null,
+    val timeLockUnlockFeedback: String? = null,
+    val effectiveNowMillis: Long = System.currentTimeMillis(),
     val prayerSettings: PrayerSettings = PrayerSettings(),
     val prayerSlots: List<PrayerTimeSlot> = emptyList(),
     val prayerLocationMessage: String? = null,
+    val nextWindowLabel: String? = null,
     val timer: ActiveTimerState = ActiveTimerState(),
     val activeAmbientTrack: AmbientTrack = AmbientTrack.NONE,
     val hasOverlayPermission: Boolean = false,
@@ -90,11 +102,13 @@ data class VesperUiState(
 ) {
     val isGuardArmed: Boolean
         get() = FocusGuardEvaluator.isGuardArmed(
-            guardEnabled = preferences.antiBypassGuardEnabled,
             accessibilityEnabled = hasAccessibilityGuard,
             usageAccessGranted = hasUsageAccessPermission,
             autoTimeEnabled = hasAutoTimeEnabled,
         )
+
+    val isTimeLockActive: Boolean
+        get() = TimeLockEngine.isActive(timeLockState, effectiveNowMillis)
 }
 
 class VesperViewModel(
@@ -107,6 +121,8 @@ class VesperViewModel(
     private val repository = FocusRepository(database.focusDao(), prefsStore)
 
     private val _prayerLocationMessage = MutableStateFlow<String?>(null)
+    private val _timeLockNotice = MutableStateFlow<String?>(null)
+    private val _timeLockUnlockFeedback = MutableStateFlow<String?>(null)
     private val _installedLauncherApps = MutableStateFlow<List<InstalledLauncherApp>>(emptyList())
     val installedLauncherApps: StateFlow<List<InstalledLauncherApp>> = _installedLauncherApps.asStateFlow()
 
@@ -131,10 +147,18 @@ class VesperViewModel(
             timer = timer,
             isLoaded = true,
         )
+    }.combine(repository.customAllowedApps) { state, customApps ->
+        state.copy(customAllowedApps = customApps)
     }.combine(repository.packageRules) { state, pkgRules ->
         state.copy(packageRules = pkgRules)
-    }.combine(repository.pendingAppRuleChanges) { state, pending ->
-        state.copy(pendingAppRuleChanges = pending)
+    }.combine(repository.timeLockState) { state, timeLock ->
+        state.copy(timeLockState = timeLock)
+    }.combine(_timeLockNotice) { state, notice ->
+        state.copy(timeLockNotice = notice)
+    }.combine(_timeLockUnlockFeedback) { state, feedback ->
+        state.copy(timeLockUnlockFeedback = feedback)
+    }.combine(_effectiveNowMillis) { state, now ->
+        state.copy(effectiveNowMillis = now)
     }.combine(FocusSessionController.appBlockNotice) { state, notice ->
         state.copy(appBlockNotice = notice)
     }.combine(FocusSessionController.ambientTrack) { state, track ->
@@ -153,12 +177,30 @@ class VesperViewModel(
                 FocusSessionController.getPinnedTimeZone(appContext).id
             }
         )
+        val upcoming = FocusWindowEngine.computeNextUpcomingWindow(
+            nowMillis = state.effectiveNowMillis,
+            schedules = state.schedules,
+            autoStartSchedules = state.preferences.autoStartSchedules,
+            prayerSettings = prayerSettings,
+            timeZone = pinnedTz,
+        )
+        val nextLabel = upcoming?.let { next ->
+            val fmt = SimpleDateFormat("hh:mm a", Locale.US).apply {
+                this.timeZone = pinnedTz
+            }
+            appContext.getString(
+                R.string.focus_next_window_label,
+                next.title,
+                fmt.format(Date(next.startTimeMillis)),
+            )
+        }
         state.copy(
             prayerSettings = prayerSettings,
             prayerSlots = AdhanPrayerCalculator.computeTodaySlots(
                 settings = prayerSettings,
                 timeZone = pinnedTz,
             ),
+            nextWindowLabel = nextLabel,
         )
     }.combine(_prayerLocationMessage) { state, locationMessage ->
         state.copy(prayerLocationMessage = locationMessage)
@@ -177,6 +219,120 @@ class VesperViewModel(
         FocusSessionController.initialize(appContext)
     }
 
+    private suspend fun checkBlockedByTimeLock(isLoosening: Boolean): Boolean {
+        if (!isLoosening) return false
+        val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+        _effectiveNowMillis.value = effectiveNow
+        val state = repository.timeLockState.first()
+        if (TimeLockEngine.isChangeBlockedByTimeLock(state, isLoosening = true, effectiveNowMillis = effectiveNow)) {
+            val remaining = TimeLockEngine.formatDurationRemaining(
+                TimeLockEngine.remainingLockMillis(state, effectiveNow),
+            )
+            _timeLockNotice.value = appContext.getString(R.string.time_lock_loosening_blocked, remaining)
+            return true
+        }
+        return false
+    }
+
+    fun clearTimeLockNotice() {
+        _timeLockNotice.value = null
+    }
+
+    fun clearTimeLockUnlockFeedback() {
+        _timeLockUnlockFeedback.value = null
+    }
+
+    fun activateNoEarlyUnlockTimeLock(durationDays: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+            _effectiveNowMillis.value = effectiveNow
+            val next = TimeLockEngine.createNoEarlyUnlockLock(durationDays, effectiveNow)
+            repository.saveTimeLockState(next)
+            _timeLockNotice.value = null
+            _timeLockUnlockFeedback.value = null
+        }
+    }
+
+    fun activatePasswordTimeLock(durationDays: Int, password: String) {
+        if (password.length < TimeLockEngine.MIN_PASSWORD_LENGTH) return
+        viewModelScope.launch {
+            val effectiveNow = withContext(Dispatchers.IO) {
+                FocusSessionController.getEffectiveNowMillis(appContext)
+            }
+            _effectiveNowMillis.value = effectiveNow
+            val next = withContext(Dispatchers.Default) {
+                TimeLockEngine.createPasswordLock(
+                    durationDays = durationDays,
+                    password = password,
+                    effectiveNowMillis = effectiveNow,
+                )
+            }
+            withContext(Dispatchers.IO) {
+                repository.saveTimeLockState(next)
+            }
+            _timeLockNotice.value = null
+            _timeLockUnlockFeedback.value = null
+        }
+    }
+
+    fun extendTimeLock(additionalDays: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+            _effectiveNowMillis.value = effectiveNow
+            val current = repository.timeLockState.first()
+            val extended = TimeLockEngine.extendLock(current, additionalDays, effectiveNow)
+            repository.saveTimeLockState(extended)
+            _timeLockNotice.value = null
+        }
+    }
+
+    fun attemptTimeLockEarlyUnlock(candidatePassword: String) {
+        viewModelScope.launch {
+            val effectiveNow = withContext(Dispatchers.IO) {
+                FocusSessionController.getEffectiveNowMillis(appContext)
+            }
+            _effectiveNowMillis.value = effectiveNow
+            val current = withContext(Dispatchers.IO) { repository.timeLockState.first() }
+            val result = withContext(Dispatchers.Default) {
+                TimeLockEngine.attemptEarlyUnlock(
+                    state = current,
+                    candidatePassword = candidatePassword,
+                    effectiveNowMillis = effectiveNow,
+                )
+            }
+            when (result) {
+                is EarlyUnlockResult.Unlocked -> {
+                    withContext(Dispatchers.IO) {
+                        repository.saveTimeLockState(result.clearedState)
+                    }
+                    _timeLockUnlockFeedback.value = null
+                    _timeLockNotice.value = null
+                }
+                EarlyUnlockResult.NotAllowed -> {
+                    _timeLockUnlockFeedback.value = appContext.getString(R.string.time_lock_no_early_unlock_error)
+                }
+                is EarlyUnlockResult.LockedOut -> {
+                    val wait = TimeLockEngine.formatDurationRemaining(result.remainingLockoutMillis)
+                    _timeLockUnlockFeedback.value = appContext.getString(R.string.time_lock_locked_out_error, wait)
+                }
+                is EarlyUnlockResult.WrongPassword -> {
+                    withContext(Dispatchers.IO) {
+                        repository.saveTimeLockState(result.updatedState)
+                    }
+                    _timeLockUnlockFeedback.value = if (result.lockoutTriggeredMillis > 0L) {
+                        val wait = TimeLockEngine.formatDurationRemaining(result.lockoutTriggeredMillis)
+                        appContext.getString(R.string.time_lock_lockout_triggered_error, wait)
+                    } else {
+                        appContext.getString(
+                            R.string.time_lock_wrong_password_attempts_left,
+                            result.attemptsRemainingBeforeLockout,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun refreshOverlayPermission() {
         FocusSessionController.refreshOverlayPermission(appContext)
     }
@@ -184,9 +340,7 @@ class VesperViewModel(
     fun refreshGuardPermissions() {
         FocusSessionController.refreshGuardPermissions(appContext)
         viewModelScope.launch(Dispatchers.IO) {
-            val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
-            _effectiveNowMillis.value = effectiveNow
-            repository.applyDuePendingAppRuleChanges(effectiveNow)
+            _effectiveNowMillis.value = FocusSessionController.getEffectiveNowMillis(appContext)
         }
     }
 
@@ -194,7 +348,6 @@ class VesperViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
             _effectiveNowMillis.value = effectiveNow
-            repository.applyDuePendingAppRuleChanges(effectiveNow)
 
             val apps = InstalledLauncherAppsLoader.loadInstalledLauncherApps(appContext)
             _installedLauncherApps.value = apps
@@ -224,14 +377,19 @@ class VesperViewModel(
         limitMinutes: Int?,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
+            val existing = repository.getPackageRule(packageName)
+            val proposed = AppRulePolicyEngine.normalizeRule(packageName, mode, limitMinutes)
+            val isLoosening = AppRulePolicyEngine.isLooseningChange(existing, proposed)
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
+
             val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
             _effectiveNowMillis.value = effectiveNow
-            repository.requestAppRuleChange(
+            repository.applyAppRuleChange(
                 packageName = packageName,
                 proposedMode = mode,
                 proposedLimitMinutes = limitMinutes,
-                effectiveNowMillis = effectiveNow,
             )
+
             val dailyLimitPackages = repository.packageRules.first()
                 .filter { it.mode == AppRuleMode.DAILY_LIMIT }
                 .map { it.packageName }
@@ -248,12 +406,6 @@ class VesperViewModel(
             } else {
                 _usedTodayMillisByPackage.value = emptyMap()
             }
-        }
-    }
-
-    fun cancelPendingAppRuleChange(packageName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.cancelPendingAppRuleChange(packageName)
         }
     }
 
@@ -295,6 +447,7 @@ class VesperViewModel(
     }
 
     fun setCustomDuration(minutes: Int) {
+        FocusSessionController.setPreviewDuration(appContext, minutes)
         viewModelScope.launch {
             repository.setCustomDuration(minutes)
         }
@@ -302,6 +455,8 @@ class VesperViewModel(
 
     fun toggleSchedule(schedule: FocusScheduleEntity) {
         viewModelScope.launch {
+            val isLoosening = schedule.isEnabled // disabling an enabled schedule
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
             repository.toggleSchedule(schedule)
             syncScheduleAlarms()
         }
@@ -317,6 +472,17 @@ class VesperViewModel(
         isEnabled: Boolean = true,
     ) {
         viewModelScope.launch {
+            if (id > 0L) {
+                val existing = repository.schedules.first().firstOrNull { it.id == id }
+                if (existing != null && existing.isEnabled) {
+                    val existingDays = existing.daysMask.split(",").filter { it.isNotBlank() }.toSet()
+                    val nextDays = daysMask.split(",").filter { it.isNotBlank() }.toSet()
+                    val isLoosening = !isEnabled ||
+                        durationMinutes < existing.durationMinutes ||
+                        !nextDays.containsAll(existingDays)
+                    if (checkBlockedByTimeLock(isLoosening)) return@launch
+                }
+            }
             repository.saveSchedule(
                 id = id,
                 label = label,
@@ -332,6 +498,9 @@ class VesperViewModel(
 
     fun deleteSchedule(id: Long) {
         viewModelScope.launch {
+            val existing = repository.schedules.first().firstOrNull { it.id == id }
+            val isLoosening = existing?.isEnabled == true
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
             FocusScheduleScheduler.cancelAlarm(appContext, id)
             repository.deleteSchedule(id)
             syncScheduleAlarms()
@@ -341,6 +510,7 @@ class VesperViewModel(
     fun togglePrayerFocusEnabled() {
         viewModelScope.launch {
             val current = repository.prayerSettings.first()
+            if (checkBlockedByTimeLock(isLoosening = current.enabled)) return@launch
             repository.setPrayerFocusEnabled(!current.enabled)
             syncPrayerAlarms()
         }
@@ -410,6 +580,9 @@ class VesperViewModel(
 
     fun setJumuahDurationMinutes(minutes: Int) {
         viewModelScope.launch {
+            val current = repository.prayerSettings.first()
+            val isLoosening = current.enabled && minutes < current.jumuahDurationMinutes
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
             repository.setJumuahDurationMinutes(minutes)
             syncPrayerAlarms()
         }
@@ -418,6 +591,8 @@ class VesperViewModel(
     fun toggleIndividualPrayer(prayer: PrayerName) {
         viewModelScope.launch {
             val current = repository.prayerSettings.first()
+            val isLoosening = current.enabled && current.isPrayerEnabled(prayer)
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
             repository.setIndividualPrayerEnabled(prayer, !current.isPrayerEnabled(prayer))
             syncPrayerAlarms()
         }
@@ -425,6 +600,10 @@ class VesperViewModel(
 
     fun setIndividualPrayerDuration(prayer: PrayerName, minutes: Int) {
         viewModelScope.launch {
+            val current = repository.prayerSettings.first()
+            val isLoosening = current.enabled && current.isPrayerEnabled(prayer) &&
+                minutes < current.durationFor(prayer, isFriday = false)
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
             repository.setIndividualPrayerDuration(prayer, minutes)
             syncPrayerAlarms()
         }
@@ -432,6 +611,9 @@ class VesperViewModel(
 
     fun toggleAppPermitted(rule: AllowedAppRuleEntity) {
         viewModelScope.launch {
+            // Enabling an app in focus allowlist widens access -> loosening
+            val isLoosening = !rule.isPermitted
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
             repository.toggleAppPermitted(rule)
             FocusSessionController.refreshAllowedPackages(appContext)
         }
@@ -440,6 +622,30 @@ class VesperViewModel(
     fun cycleAppPermissionMode(rule: AllowedAppRuleEntity) {
         viewModelScope.launch {
             repository.cycleAppPermissionMode(rule)
+        }
+    }
+
+    fun addCustomAllowedApp(packageName: String, appName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            // Adding a custom app to the focus allowlist widens access -> loosening
+            if (checkBlockedByTimeLock(isLoosening = true)) return@launch
+            if (FocusGuardEvaluator.isSettingsOrRestrictedSystemPackage(packageName)) return@launch
+            val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+            _effectiveNowMillis.value = effectiveNow
+            repository.addCustomAllowedApp(
+                packageName = packageName,
+                appName = appName,
+                addedAtMillis = effectiveNow,
+            )
+            FocusSessionController.refreshAllowedPackages(appContext)
+        }
+    }
+
+    fun removeCustomAllowedApp(packageName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            // Removing an app from the focus allowlist narrows access -> tightening (always allowed)
+            repository.removeCustomAllowedApp(packageName)
+            FocusSessionController.refreshAllowedPackages(appContext)
         }
     }
 
@@ -452,12 +658,18 @@ class VesperViewModel(
     }
 
     fun setAutoStartSchedules(enabled: Boolean) {
-        viewModelScope.launch { repository.setAutoStartSchedules(enabled) }
+        viewModelScope.launch {
+            if (checkBlockedByTimeLock(isLoosening = !enabled)) return@launch
+            repository.setAutoStartSchedules(enabled)
+        }
     }
 
-    fun setAntiBypassGuardEnabled(enabled: Boolean) {
-        FocusSessionController.setAntiBypassGuardCache(enabled)
-        viewModelScope.launch { repository.setAntiBypassGuardEnabled(enabled) }
+    fun setAppBlockingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            if (checkBlockedByTimeLock(isLoosening = !enabled)) return@launch
+            FocusSessionController.setAppBlockingEnabledCache(appContext, enabled)
+            repository.setAppBlockingEnabled(enabled)
+        }
     }
 
     fun saveFocusNotes(notes: String) {

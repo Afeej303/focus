@@ -57,15 +57,16 @@ interface FocusDao {
     @Query("DELETE FROM app_rules WHERE packageName = :packageName")
     suspend fun deletePackageRule(packageName: String)
 
-    @Query("SELECT * FROM pending_app_rule_changes ORDER BY effectiveAtMillis ASC")
-    fun getAllPendingAppRuleChanges(): Flow<List<PendingAppRuleChange>>
+    @Query("SELECT * FROM custom_allowed_apps ORDER BY appName COLLATE NOCASE ASC, packageName ASC")
+    fun getAllCustomAllowedApps(): Flow<List<CustomAllowedAppEntity>>
 
-    @Query("SELECT * FROM pending_app_rule_changes ORDER BY effectiveAtMillis ASC")
-    suspend fun getAllPendingAppRuleChangesOnce(): List<PendingAppRuleChange>
+    @Query("SELECT * FROM custom_allowed_apps ORDER BY appName COLLATE NOCASE ASC, packageName ASC")
+    suspend fun getAllCustomAllowedAppsOnce(): List<CustomAllowedAppEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertPendingAppRuleChange(change: PendingAppRuleChange)
+    suspend fun upsertCustomAllowedApp(app: CustomAllowedAppEntity)
 
-    @Query("DELETE FROM pending_app_rule_changes WHERE packageName = :packageName")
-    suspend fun deletePendingAppRuleChange(packageName: String)
+    @Query("DELETE FROM custom_allowed_apps WHERE packageName = :packageName")
+    suspend fun deleteCustomAllowedApp(packageName: String)
 }
+

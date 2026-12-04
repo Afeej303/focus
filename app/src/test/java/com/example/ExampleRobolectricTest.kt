@@ -14,9 +14,9 @@ import com.example.data.FocusRepository
 import com.example.data.FocusScheduleEntity
 import com.example.data.VesperFocusDatabase
 import com.example.service.FocusScheduleScheduler
-import com.example.ui.screens.FocusRulesScreen
 import com.example.ui.screens.FocusSessionOverlayScreen
 import com.example.ui.screens.SchedulesAndTimersScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.state.ActiveTimerState
 import com.example.ui.state.VesperUiState
 import com.example.ui.theme.VesperFocusTheme
@@ -196,8 +196,6 @@ class ExampleRobolectricTest {
                     onSaveSchedule = { _, label, _, _, _, _, _ -> savedLabel = label },
                     onDeleteSchedule = {},
                     onStartSchedule = {},
-                    onDurationChange = {},
-                    onStartTimer = {},
                 )
             }
         }
@@ -213,7 +211,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun rulesScreen_rendersShieldAndOverlayPermissionCard() {
+    fun settingsScreen_rendersSetupChecklistAndOverlayPermissionCard() {
         val rulesWithIds = FocusRepository.defaultAppRules().mapIndexed { index, entity ->
             entity.copy(id = (index + 1).toLong())
         }
@@ -224,26 +222,24 @@ class ExampleRobolectricTest {
             isLoaded = true,
         )
 
-        var toggledApp = ""
+        var blockNotificationsToggled = false
         composeRule.setContent {
             VesperFocusTheme {
-                FocusRulesScreen(
+                SettingsScreen(
                     uiState = sampleState,
-                    onToggleBlockNotifications = {},
+                    onToggleBlockNotifications = { blockNotificationsToggled = true },
                     onToggleDimLockScreen = {},
                     onToggleAutoStartSchedules = {},
-                    onToggleAppPermitted = { toggledApp = it.appName },
-                    onCycleAppMode = {},
                     onRequestOverlayPermission = {},
                 )
             }
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Focus rules").assertIsDisplayed()
+        composeRule.onNodeWithText("Settings").assertIsDisplayed()
         composeRule.onNodeWithTag("rules_overlay_permission_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("rule_app_toggle_notes").performClick()
+        composeRule.onNodeWithTag("rule_block_notifications").performClick()
         composeRule.waitForIdle()
-        assertEquals("Notes", toggledApp)
+        assertTrue(blockNotificationsToggled)
     }
 }
