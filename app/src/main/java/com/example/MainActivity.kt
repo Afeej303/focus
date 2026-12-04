@@ -124,11 +124,19 @@ fun VesperFocusApp(
         requestOverlayPermission(context)
     }
 
-    // Refresh overlay permission & restore full-screen lock whenever returning to the app
+    val openAccessibilityGuardSettings: () -> Unit = {
+        openAccessibilitySettings(context)
+    }
+
+    val openUsageAccessGuardSettings: () -> Unit = {
+        openUsageAccessSettings(context)
+    }
+
+    // Refresh overlay & anti-bypass guard permissions and restore full-screen lock whenever returning
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshOverlayPermission()
+                viewModel.refreshGuardPermissions()
                 FocusSessionController.exitAllowedAppPassThrough()
             }
         }
@@ -286,6 +294,9 @@ fun VesperFocusApp(
                     onToggleAppPermitted = viewModel::toggleAppPermitted,
                     onCycleAppMode = viewModel::cycleAppPermissionMode,
                     onRequestOverlayPermission = openOverlayPermissionSettings,
+                    onToggleAntiBypassGuard = viewModel::setAntiBypassGuardEnabled,
+                    onRequestAccessibilityGuard = openAccessibilityGuardSettings,
+                    onRequestUsageAccess = openUsageAccessGuardSettings,
                 )
             }
         }
@@ -300,4 +311,30 @@ private fun requestOverlayPermission(context: Context) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
+}
+
+private fun openAccessibilitySettings(context: Context) {
+    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun openUsageAccessSettings(context: Context) {
+    val specificIntent = Intent(
+        Settings.ACTION_USAGE_ACCESS_SETTINGS,
+        Uri.parse("package:${context.packageName}"),
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val launchedSpecific = runCatching {
+        context.startActivity(specificIntent)
+        true
+    }.getOrDefault(false)
+    if (!launchedSpecific) {
+        val fallback = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(fallback) }
+    }
 }

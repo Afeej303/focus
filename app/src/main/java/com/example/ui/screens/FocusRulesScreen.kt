@@ -57,6 +57,9 @@ fun FocusRulesScreen(
     onToggleAppPermitted: (AllowedAppRuleEntity) -> Unit,
     onCycleAppMode: (AllowedAppRuleEntity) -> Unit,
     onRequestOverlayPermission: () -> Unit,
+    onToggleAntiBypassGuard: (Boolean) -> Unit = {},
+    onRequestAccessibilityGuard: () -> Unit = {},
+    onRequestUsageAccess: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(
@@ -101,6 +104,35 @@ fun FocusRulesScreen(
                     OverlayPermissionStatusCard(
                         isGranted = uiState.hasOverlayPermission,
                         onGrantClick = onRequestOverlayPermission,
+                    )
+                    GuardPermissionStatusCard(
+                        title = stringResource(R.string.rules_accessibility_guard_title),
+                        subtitle = stringResource(
+                            if (uiState.hasAccessibilityGuard) R.string.rules_accessibility_guard_granted
+                            else R.string.rules_accessibility_guard_needed
+                        ),
+                        isGranted = uiState.hasAccessibilityGuard,
+                        onEnableClick = onRequestAccessibilityGuard,
+                        cardTag = "rules_accessibility_guard_card",
+                        buttonTag = "enable_accessibility_guard_button",
+                    )
+                    GuardPermissionStatusCard(
+                        title = stringResource(R.string.rules_usage_access_title),
+                        subtitle = stringResource(
+                            if (uiState.hasUsageAccessPermission) R.string.rules_usage_access_granted
+                            else R.string.rules_usage_access_needed
+                        ),
+                        isGranted = uiState.hasUsageAccessPermission,
+                        onEnableClick = onRequestUsageAccess,
+                        cardTag = "rules_usage_access_card",
+                        buttonTag = "enable_usage_access_button",
+                    )
+                    StrictnessToggleCard(
+                        title = stringResource(R.string.rules_anti_bypass_toggle_title),
+                        subtitle = stringResource(R.string.rules_anti_bypass_toggle_desc),
+                        checked = uiState.preferences.antiBypassGuardEnabled,
+                        onToggle = { onToggleAntiBypassGuard(!uiState.preferences.antiBypassGuardEnabled) },
+                        testTag = "rule_anti_bypass_guard",
                     )
                     StrictnessToggleCard(
                         title = stringResource(R.string.rules_block_notifications),
@@ -230,6 +262,86 @@ private fun OverlayPermissionStatusCard(
             ) {
                 Text(
                     text = stringResource(R.string.overlay_permission_grant_cta),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperOnPrimary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuardPermissionStatusCard(
+    title: String,
+    subtitle: String,
+    isGranted: Boolean,
+    onEnableClick: () -> Unit,
+    cardTag: String,
+    buttonTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(cardTag)
+            .neuRaised(
+                cornerRadius = 20.dp,
+                backgroundColor = VesperSurfaceContainer,
+                depth = NeuDepth.RaisedSmall,
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = VesperOnSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = VesperOnSurfaceVariant,
+            )
+        }
+
+        if (isGranted) {
+            Box(
+                modifier = Modifier
+                    .neuPressed(
+                        cornerRadius = 999.dp,
+                        backgroundColor = VesperSurfaceContainerLow,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.overlay_permission_granted_badge),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperSuccess,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .testTag(buttonTag)
+                    .minimumInteractiveComponentSize()
+                    .neuRaised(
+                        cornerRadius = 999.dp,
+                        backgroundColor = VesperPrimary,
+                        depth = NeuDepth.RaisedSmall,
+                    )
+                    .clip(CircleShape)
+                    .clickable(onClick = onEnableClick)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.rules_guard_enable_cta),
                     style = MaterialTheme.typography.labelSmall,
                     color = VesperOnPrimary,
                 )

@@ -66,6 +66,8 @@ data class VesperUiState(
     val timer: ActiveTimerState = ActiveTimerState(),
     val activeAmbientTrack: AmbientTrack = AmbientTrack.NONE,
     val hasOverlayPermission: Boolean = false,
+    val hasAccessibilityGuard: Boolean = false,
+    val hasUsageAccessPermission: Boolean = false,
     val isLoaded: Boolean = false,
 )
 
@@ -99,6 +101,10 @@ class VesperViewModel(
         state.copy(activeAmbientTrack = track)
     }.combine(FocusSessionController.overlayPermissionGranted) { state, granted ->
         state.copy(hasOverlayPermission = granted)
+    }.combine(FocusSessionController.accessibilityGuardEnabled) { state, enabled ->
+        state.copy(hasAccessibilityGuard = enabled)
+    }.combine(FocusSessionController.usageAccessGranted) { state, granted ->
+        state.copy(hasUsageAccessPermission = granted)
     }.combine(repository.prayerSettings) { state, prayerSettings ->
         state.copy(
             prayerSettings = prayerSettings,
@@ -120,6 +126,10 @@ class VesperViewModel(
 
     fun refreshOverlayPermission() {
         FocusSessionController.refreshOverlayPermission(appContext)
+    }
+
+    fun refreshGuardPermissions() {
+        FocusSessionController.refreshGuardPermissions(appContext)
     }
 
     fun startCurrentPreviewSession() {
@@ -305,6 +315,7 @@ class VesperViewModel(
     fun toggleAppPermitted(rule: AllowedAppRuleEntity) {
         viewModelScope.launch {
             repository.toggleAppPermitted(rule)
+            FocusSessionController.refreshAllowedPackages(appContext)
         }
     }
 
@@ -324,6 +335,11 @@ class VesperViewModel(
 
     fun setAutoStartSchedules(enabled: Boolean) {
         viewModelScope.launch { repository.setAutoStartSchedules(enabled) }
+    }
+
+    fun setAntiBypassGuardEnabled(enabled: Boolean) {
+        FocusSessionController.setAntiBypassGuardCache(enabled)
+        viewModelScope.launch { repository.setAntiBypassGuardEnabled(enabled) }
     }
 
     fun saveFocusNotes(notes: String) {

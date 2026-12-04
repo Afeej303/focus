@@ -6,9 +6,11 @@ import com.example.prayer.PrayerAsrMadhab
 import com.example.prayer.PrayerCalcMethod
 import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
+import com.example.service.FocusGuardEvaluator
 import com.example.service.FocusScheduleScheduler
 import com.example.ui.state.ActiveTimerState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -153,5 +155,121 @@ class ExampleUnitTest {
             val next = AdhanPrayerCalculator.computeNextTriggerMillis(prayer, settings, lateNight, tz)
             assertTrue("Expected $prayer trigger ($next) > now ($lateNight)", next > lateNight)
         }
+    }
+
+    @Test
+    fun focusGuard_blocksSettingsAndUnapprovedAppsDuringActiveFocus() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val allowed = setOf("com.google.android.dialer", "com.google.android.calendar")
+        val ime = setOf("com.google.android.inputmethod.latin")
+
+        assertTrue(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                guardEnabled = true,
+            )
+        )
+        assertTrue(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = "com.google.android.permissioncontroller",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                guardEnabled = true,
+            )
+        )
+        assertTrue(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = "com.google.android.youtube",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                guardEnabled = true,
+            )
+        )
+    }
+
+    @Test
+    fun focusGuard_allowsSystemUiNotificationShadeImeAndPermittedApps() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val allowed = setOf("com.google.android.dialer", "com.google.android.calendar")
+        val ime = setOf("com.google.android.inputmethod.latin")
+
+        // Notification shade / Wi-Fi / clock stay usable
+        assertFalse(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = "com.android.systemui",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                guardEnabled = true,
+            )
+        )
+        // Active keyboard stays usable
+        assertFalse(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = "com.google.android.inputmethod.latin",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                guardEnabled = true,
+            )
+        )
+        // Rules-permitted external app stays usable
+        assertFalse(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = "com.google.android.dialer",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                guardEnabled = true,
+            )
+        )
+        // Own app is always allowed
+        assertFalse(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = ownPkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowed,
+                activeImePackages = ime,
+                isFocusActive = true,
+                guardEnabled = true,
+            )
+        )
+    }
+
+    @Test
+    fun focusGuard_doesNothingWhenFocusIsInactiveOrGuardDisabled() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+
+        assertFalse(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                guardEnabled = true,
+            )
+        )
+        assertFalse(
+            FocusGuardEvaluator.shouldBlockPackage(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = true,
+                guardEnabled = false,
+            )
+        )
     }
 }

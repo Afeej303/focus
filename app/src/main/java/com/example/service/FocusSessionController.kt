@@ -6,8 +6,10 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import com.example.MainActivity
 import com.example.data.AllowedAppRuleEntity
 import com.example.data.FocusPreferencesStore
 import com.example.data.FocusRepository
@@ -50,17 +52,36 @@ object FocusSessionController {
     private val _overlayPermissionGranted = MutableStateFlow(false)
     val overlayPermissionGranted: StateFlow<Boolean> = _overlayPermissionGranted.asStateFlow()
 
+    private val _accessibilityGuardEnabled = MutableStateFlow(false)
+    val accessibilityGuardEnabled: StateFlow<Boolean> = _accessibilityGuardEnabled.asStateFlow()
+
+    private val _usageAccessGranted = MutableStateFlow(false)
+    val usageAccessGranted: StateFlow<Boolean> = _usageAccessGranted.asStateFlow()
+
     /** Non-null app name while the user is temporarily using a permitted external app. */
     private val _allowedAppPassThrough = MutableStateFlow<String?>(null)
     val allowedAppPassThrough: StateFlow<String?> = _allowedAppPassThrough.asStateFlow()
 
+    @Volatile
+    private var antiBypassGuardEnabledCache: Boolean = true
+
+    @Volatile
+    private var allowedExternalPackagesCache: Set<String> = emptySet()
+
+    @Volatile
+    private var activeImePackagesCache: Set<String> = emptySet()
+
+    @Volatile
+    private var lastEnforceElapsedMs: Long = 0L
+
     private var tickerJob: Job? = null
+    private var usageGuardJob: Job? = null
     private var audioJob: Job? = null
     private var initialized = false
 
     fun initialize(context: Context) {
         val appContext = context.applicationContext
-        refreshOverlayPermission(appContext)
+        refreshGuardPermissions(appContext)
         if (initialized) return
         initialized = true
 
@@ -86,6 +107,10 @@ object FocusSessionController {
             FocusScheduleScheduler.syncAllSchedules(appContext, schedules)
             val prayerSettings = repo.prayerSettings.first()
             FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettings)
+            antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
+            val permittedRules = repo.permittedAppRules.first()
+            allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, permittedRules)
+            activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
         }
     }
 
@@ -96,6 +121,67 @@ object FocusSessionController {
             FocusOverlayService.startOrUpdate(context.applicationContext)
         }
         return granted
+    }
+
+    fun refreshGuardPermissions(context: Context) {
+        val appContext = context.applicationContext
+        refreshOverlayPermission(appContext)
+        _accessibilityGuardEnabled.value = FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
+        _usageAccessGranted.value = FocusGuardEvaluator.isUsageAccessGranted(appContext)
+        activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
+    }
+
+    fun refreshAllowedPackages(context: Context) {
+        val appContext = context.applicationContext
+        scope.launch(Dispatchers.IO) {
+            val repo = repository(appContext)
+            val permittedRules = repo.permittedAppRules.first()
+            val prefs = repo.preferences.first()
+            antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
+            allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, permittedRules)
+            activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
+        }
+    }
+
+    fun setAntiBypassGuardCache(enabled: Boolean) {
+        antiBypassGuardEnabledCache = enabled
+    }
+
+    fun shouldBlockForegroundPackage(context: Context, packageName: String?): Boolean {
+        return FocusGuardEvaluator.shouldBlockPackage(
+            packageName = packageName,
+            ownPackageName = context.applicationContext.packageName,
+            allowedExternalPackages = allowedExternalPackagesCache,
+            activeImePackages = activeImePackagesCache,
+            isFocusActive = _timerState.value.isActive,
+            guardEnabled = antiBypassGuardEnabledCache,
+        )
+    }
+
+    fun enforceReturnToLock(context: Context) {
+        if (!_timerState.value.isActive || !antiBypassGuardEnabledCache) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEnforceElapsedMs < ENFORCE_COOLDOWN_MS) return
+        lastEnforceElapsedMs = now
+
+        val appContext = context.applicationContext
+        _allowedAppPassThrough.value = null
+
+        val hasOverlay = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
+        _overlayPermissionGranted.value = hasOverlay
+        if (hasOverlay) {
+            FocusOverlayService.startOrUpdate(appContext)
+        }
+
+        val lockIntent = Intent(appContext, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+        }
+        runCatching { appContext.startActivity(lockIntent) }
     }
 
     fun startFocusSession(
@@ -125,8 +211,10 @@ object FocusSessionController {
         )
 
         _allowedAppPassThrough.value = null
+        refreshGuardPermissions(appContext)
+        refreshAllowedPackages(appContext)
         startTicker(appContext)
-        refreshOverlayPermission(appContext)
+        startUsageAccessGuard(appContext)
         FocusOverlayService.startOrUpdate(appContext)
 
         scope.launch {
@@ -174,8 +262,11 @@ object FocusSessionController {
             untilLabel = nextUntil,
         )
 
+        _allowedAppPassThrough.value = null
+        refreshGuardPermissions(appContext)
+        refreshAllowedPackages(appContext)
         startTicker(appContext)
-        refreshOverlayPermission(appContext)
+        startUsageAccessGuard(appContext)
         FocusOverlayService.startOrUpdate(appContext)
 
         scope.launch {
@@ -258,6 +349,7 @@ object FocusSessionController {
         val appContext = context.applicationContext
         tickerJob?.cancel()
         tickerJob = null
+        stopUsageAccessGuard()
         _allowedAppPassThrough.value = null
         stopAmbientAudio()
         _timerState.update { current ->
@@ -380,6 +472,8 @@ object FocusSessionController {
                 }
 
                 if (completed) {
+                    stopUsageAccessGuard()
+                    _allowedAppPassThrough.value = null
                     stopAmbientAudio()
                     FocusOverlayService.stop(appContext)
                     break
@@ -387,6 +481,32 @@ object FocusSessionController {
             }
         }
     }
+
+    private fun startUsageAccessGuard(appContext: Context) {
+        usageGuardJob?.cancel()
+        usageGuardJob = scope.launch(Dispatchers.IO) {
+            while (isActive && _timerState.value.isActive) {
+                delay(USAGE_POLL_INTERVAL_MS)
+                if (!antiBypassGuardEnabledCache || !_timerState.value.isActive) continue
+                val hasUsage = FocusGuardEvaluator.isUsageAccessGranted(appContext)
+                _usageAccessGranted.value = hasUsage
+                if (!hasUsage) continue
+
+                val fgPackage = FocusGuardEvaluator.queryRecentForegroundPackage(appContext)
+                if (shouldBlockForegroundPackage(appContext, fgPackage)) {
+                    enforceReturnToLock(appContext)
+                }
+            }
+        }
+    }
+
+    private fun stopUsageAccessGuard() {
+        usageGuardJob?.cancel()
+        usageGuardJob = null
+    }
+
+    private const val USAGE_POLL_INTERVAL_MS = 600L
+    private const val ENFORCE_COOLDOWN_MS = 350L
 
     private fun startAmbientAudio(track: AmbientTrack) {
         audioJob?.cancel()

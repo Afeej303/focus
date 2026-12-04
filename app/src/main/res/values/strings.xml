@@ -121,4 +121,20 @@
     <string name="prayer_start_now">Start</string>
     <string name="prayer_location_denied">Location permission denied — pick a city below</string>
     <string name="prayer_location_unavailable">Could not detect location — pick a city below</string>
+
+    <!-- Anti-Bypass Focus Guard -->
+    <string name="accessibility_guard_service_label">Vesper Focus Guard</string>
+    <string name="accessibility_guard_service_desc">Active only during focus sessions to instantly return you to the lock screen if Android Settings or a blocked app opens. Keeps your notification shade usable and never reads screen content.</string>
+    <string name="rules_accessibility_guard_title">Accessibility Guard</string>
+    <string name="rules_accessibility_guard_granted">Instant kickback active for Settings &amp; blocked apps</string>
+    <string name="rules_accessibility_guard_needed">Instantly bounces back if Settings or a non-allowed app opens</string>
+    <string name="rules_usage_access_title">Usage Access Guard</string>
+    <string name="rules_usage_access_granted">Fallback foreground monitor active during sessions</string>
+    <string name="rules_usage_access_needed">Fallback monitor that re-locks if Accessibility is off</string>
+    <string name="rules_guard_enable_cta">Enable</string>
+    <string name="rules_anti_bypass_toggle_title">Block Settings &amp; unapproved apps</string>
+    <string name="rules_anti_bypass_toggle_desc">Prevents turning off overlay in Settings while keeping the notification bar usable</string>
+    <string name="overlay_guard_hint_title">Seal the Settings loophole</string>
+    <string name="overlay_guard_hint_desc">Enable Accessibility or Usage Access in Rules to block disabling the overlay mid-session</string>
+    <string name="overlay_guard_hint_cta">Set up</string>
 </resources>

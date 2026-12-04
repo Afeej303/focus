@@ -23,6 +23,7 @@ data class FocusPreferences(
     val blockNotifications: Boolean = true,
     val dimLockScreen: Boolean = true,
     val autoStartSchedules: Boolean = true,
+    val antiBypassGuardEnabled: Boolean = true,
     val activeSessionTitle: String = "Deep Work",
     val activeSessionMaxSeconds: Int = 45 * 60,
     val activeSessionRemainingSeconds: Int = 23 * 60 + 40,
@@ -36,6 +37,7 @@ class FocusPreferencesStore(private val context: Context) {
         val BLOCK_NOTIFICATIONS = booleanPreferencesKey("block_notifications")
         val DIM_LOCK_SCREEN = booleanPreferencesKey("dim_lock_screen")
         val AUTO_START_SCHEDULES = booleanPreferencesKey("auto_start_schedules")
+        val ANTI_BYPASS_GUARD_ENABLED = booleanPreferencesKey("anti_bypass_guard_enabled")
         val ACTIVE_SESSION_TITLE = stringPreferencesKey("active_session_title")
         val ACTIVE_SESSION_MAX_SECONDS = intPreferencesKey("active_session_max_seconds")
         val ACTIVE_SESSION_REMAINING_SECONDS = intPreferencesKey("active_session_remaining_seconds")
@@ -69,6 +71,7 @@ class FocusPreferencesStore(private val context: Context) {
             blockNotifications = prefs[Keys.BLOCK_NOTIFICATIONS] ?: true,
             dimLockScreen = prefs[Keys.DIM_LOCK_SCREEN] ?: true,
             autoStartSchedules = prefs[Keys.AUTO_START_SCHEDULES] ?: true,
+            antiBypassGuardEnabled = prefs[Keys.ANTI_BYPASS_GUARD_ENABLED] ?: true,
             activeSessionTitle = prefs[Keys.ACTIVE_SESSION_TITLE] ?: "Deep Work",
             activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: (45 * 60),
             activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: (23 * 60 + 40),
@@ -121,6 +124,12 @@ class FocusPreferencesStore(private val context: Context) {
     suspend fun setAutoStartSchedules(enabled: Boolean) {
         context.focusDataStore.edit { prefs ->
             prefs[Keys.AUTO_START_SCHEDULES] = enabled
+        }
+    }
+
+    suspend fun setAntiBypassGuardEnabled(enabled: Boolean) {
+        context.focusDataStore.edit { prefs ->
+            prefs[Keys.ANTI_BYPASS_GUARD_ENABLED] = enabled
         }
     }
 

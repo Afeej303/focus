@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MoreTime
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
@@ -171,6 +172,10 @@ fun FocusSessionOverlayScreen(
                     ) {
                         if (!hasOverlayPermission && !isSystemOverlayWindow) {
                             OverlayPermissionBanner(onGrantClick = onRequestOverlayPermission)
+                        } else if (!isLocked && !isSystemOverlayWindow &&
+                            !uiState.hasAccessibilityGuard && !uiState.hasUsageAccessPermission
+                        ) {
+                            AntiBypassHintBanner(onSetupClick = onOpenRules)
                         }
                         AllowedAppsSection(
                             permittedApps = uiState.permittedAppRules,
@@ -193,6 +198,12 @@ fun FocusSessionOverlayScreen(
                     if (!hasOverlayPermission && !isSystemOverlayWindow) {
                         item(key = "overlay_permission_banner") {
                             OverlayPermissionBanner(onGrantClick = onRequestOverlayPermission)
+                        }
+                    } else if (!isLocked && !isSystemOverlayWindow &&
+                        !uiState.hasAccessibilityGuard && !uiState.hasUsageAccessPermission
+                    ) {
+                        item(key = "anti_bypass_hint_banner") {
+                            AntiBypassHintBanner(onSetupClick = onOpenRules)
                         }
                     }
 
@@ -337,6 +348,84 @@ private fun OverlayPermissionBanner(
         ) {
             Text(
                 text = stringResource(R.string.overlay_permission_grant_cta),
+                style = MaterialTheme.typography.labelSmall,
+                color = VesperOnPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AntiBypassHintBanner(
+    onSetupClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("anti_bypass_hint_banner")
+            .neuRaised(
+                cornerRadius = 20.dp,
+                backgroundColor = VesperSurfaceContainer,
+                depth = NeuDepth.RaisedSmall,
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .neuPressed(
+                    cornerRadius = 10.dp,
+                    backgroundColor = VesperSurfaceContainerLow,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Security,
+                contentDescription = null,
+                tint = VesperPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.overlay_guard_hint_title),
+                style = MaterialTheme.typography.labelMedium,
+                color = VesperOnSurface,
+            )
+            Text(
+                text = stringResource(R.string.overlay_guard_hint_desc),
+                style = MaterialTheme.typography.labelSmall,
+                color = VesperOnSurfaceVariant,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .testTag("setup_anti_bypass_button")
+                .minimumInteractiveComponentSize()
+                .neuRaised(
+                    cornerRadius = 999.dp,
+                    backgroundColor = VesperPrimary,
+                    depth = NeuDepth.RaisedSmall,
+                )
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(color = VesperOnPrimary),
+                    role = Role.Button,
+                    onClick = onSetupClick,
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.overlay_guard_hint_cta),
                 style = MaterialTheme.typography.labelSmall,
                 color = VesperOnPrimary,
             )

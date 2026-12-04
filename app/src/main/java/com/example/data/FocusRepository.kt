@@ -98,6 +98,10 @@ class FocusRepository(
         prefsStore.setAutoStartSchedules(enabled)
     }
 
+    suspend fun setAntiBypassGuardEnabled(enabled: Boolean) {
+        prefsStore.setAntiBypassGuardEnabled(enabled)
+    }
+
     suspend fun startSession(
         title: String,
         durationMinutes: Int,
