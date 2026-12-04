@@ -1,5 +1,7 @@
 package com.example.service
 
+import com.example.data.AllowedAppRuleEntity
+import com.example.data.FocusScheduleEntity
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
@@ -40,6 +42,14 @@ sealed class EarlyUnlockResult {
         val attemptsRemainingBeforeLockout: Int,
         val lockoutTriggeredMillis: Long,
     ) : EarlyUnlockResult()
+}
+
+enum class PrayerConfigMutation {
+    SELECT_CITY,
+    DETECT_LOCATION_GPS,
+    SET_CALC_METHOD,
+    SET_ASR_MADHAB,
+    SET_OFFSET_MINUTES,
 }
 
 /**
@@ -94,6 +104,109 @@ object TimeLockEngine {
         isLoosening: Boolean,
         effectiveNowMillis: Long,
     ): Boolean = isLoosening && isActive(state, effectiveNowMillis)
+
+    val APP_PERMISSION_MODES: List<String> = listOf(
+        "Unrestricted",
+        "Background play",
+        "View only",
+        "Starred contacts",
+    )
+
+    fun nextAppPermissionMode(currentMode: String): String {
+        val currentIdx = APP_PERMISSION_MODES.indexOf(currentMode)
+        return APP_PERMISSION_MODES[(currentIdx + 1) % APP_PERMISSION_MODES.size]
+    }
+
+    private fun permissionModeAllowRank(mode: String, isPermitted: Boolean): Int {
+        if (!isPermitted) return 0
+        return when (mode) {
+            "Blocked" -> 0
+            "Starred contacts", "Urgent contacts" -> 1
+            "View only", "Navigation only" -> 2
+            "Background play" -> 3
+            "Unrestricted" -> 4
+            else -> 4
+        }
+    }
+
+    /**
+     * Returns true when cycling [rule]'s permission mode would widen what is allowed:
+     * either enabling a currently disabled app (`!rule.isPermitted`) or stepping to a
+     * less restrictive permission mode (e.g. `"Starred contacts"` -> `"Unrestricted"`).
+     */
+    fun isAppPermissionModeCycleLoosening(rule: AllowedAppRuleEntity): Boolean {
+        if (!rule.isPermitted) return true
+        val nextMode = nextAppPermissionMode(rule.permissionMode)
+        return permissionModeAllowRank(nextMode, isPermitted = true) >
+            permissionModeAllowRank(rule.permissionMode, isPermitted = true)
+    }
+
+    /**
+     * All prayer timing configuration mutations (city, GPS location, calculation method,
+     * Asr madhab, and offset minutes) can shift prayer windows and are treated as loosening.
+     */
+    fun isPrayerConfigMutationLoosening(mutation: PrayerConfigMutation): Boolean = when (mutation) {
+        PrayerConfigMutation.SELECT_CITY,
+        PrayerConfigMutation.DETECT_LOCATION_GPS,
+        PrayerConfigMutation.SET_CALC_METHOD,
+        PrayerConfigMutation.SET_ASR_MADHAB,
+        PrayerConfigMutation.SET_OFFSET_MINUTES,
+        -> true
+    }
+
+    /**
+     * Returns true when editing [existing] schedule loosens enforcement:
+     * for any enabled schedule, disabling it, changing its start time (`hour24` or `minute`),
+     * shortening its duration, or removing any scheduled day counts as loosening.
+     */
+    fun isScheduleEditLoosening(
+        existing: FocusScheduleEntity,
+        nextHour24: Int,
+        nextMinute: Int,
+        nextDurationMinutes: Int,
+        nextDaysMask: String,
+        nextIsEnabled: Boolean,
+    ): Boolean {
+        if (!existing.isEnabled) return false
+        val cleanHour = nextHour24.coerceIn(0, 23)
+        val cleanMinute = nextMinute.coerceIn(0, 59)
+        val cleanDuration = nextDurationMinutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
+        val existingDays = existing.daysMask.split(",").filter { it.isNotBlank() }.toSet()
+        val nextDays = nextDaysMask.split(",").filter { it.isNotBlank() }.toSet()
+        return !nextIsEnabled ||
+            cleanHour != existing.hour24 ||
+            cleanMinute != existing.minute ||
+            cleanDuration < existing.durationMinutes ||
+            !nextDays.containsAll(existingDays)
+    }
+
+    /**
+     * Attempts to activate a new No-Early-Unlock Time Lock. Refuses (returns null) if a
+     * Time Lock is already active — only [extendLock] is allowed while locked.
+     */
+    fun tryActivateNoEarlyUnlockLock(
+        current: TimeLockState,
+        durationDays: Int,
+        effectiveNowMillis: Long,
+    ): TimeLockState? {
+        if (isActive(current, effectiveNowMillis)) return null
+        return createNoEarlyUnlockLock(durationDays, effectiveNowMillis)
+    }
+
+    /**
+     * Attempts to activate a new Password Time Lock. Refuses (returns null) if a
+     * Time Lock is already active — only [extendLock] is allowed while locked.
+     */
+    fun tryActivatePasswordLock(
+        current: TimeLockState,
+        durationDays: Int,
+        password: String,
+        effectiveNowMillis: Long,
+        iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+    ): TimeLockState? {
+        if (isActive(current, effectiveNowMillis)) return null
+        return createPasswordLock(durationDays, password, effectiveNowMillis, iterations)
+    }
 
     fun createNoEarlyUnlockLock(
         durationDays: Int,

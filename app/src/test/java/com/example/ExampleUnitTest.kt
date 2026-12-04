@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.AllowedAppRuleEntity
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
 import com.example.data.FocusScheduleEntity
@@ -16,6 +17,7 @@ import com.example.service.FocusScheduleScheduler
 import com.example.service.FocusWindowEngine
 import com.example.service.FocusWindowSource
 import com.example.service.ForegroundUsageCache
+import com.example.service.PrayerConfigMutation
 import com.example.service.TimeLockEngine
 import com.example.service.TimeLockMode
 import com.example.service.UsageEventKind
@@ -1621,6 +1623,245 @@ class ExampleUnitTest {
         assertEquals("apps", com.example.ui.navigation.VesperNavRoutes.ROUTE_APPS)
         assertEquals("settings", com.example.ui.navigation.VesperNavRoutes.ROUTE_SETTINGS)
     }
+
+    @Test
+    fun timeLock_refusesReActivationWhileLockedAndAllowsOnlyExtend() {
+        val t0 = 1_760_000_000_000L
+        val activeNoEarly = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 14, effectiveNowMillis = t0)
+        val tMid = t0 + TimeLockEngine.DAY_MILLIS
+
+        // While a No-Early-Unlock lock is active, attempting to activate a Password lock or
+        // shorter No-Early-Unlock lock MUST be refused (returns null)
+        assertNull(
+            "Must refuse activating Password lock while No-Early-Unlock lock is active",
+            TimeLockEngine.tryActivatePasswordLock(
+                current = activeNoEarly,
+                durationDays = 1,
+                password = "bypass-password",
+                effectiveNowMillis = tMid,
+                iterations = 2_000,
+            ),
+        )
+        assertNull(
+            "Must refuse re-activating No-Early-Unlock lock while already locked",
+            TimeLockEngine.tryActivateNoEarlyUnlockLock(
+                current = activeNoEarly,
+                durationDays = 1,
+                effectiveNowMillis = tMid,
+            ),
+        )
+
+        // While a Password lock is active, re-activating with a new password or mode MUST be refused
+        val activePassword = TimeLockEngine.createPasswordLock(
+            durationDays = 10,
+            password = "original-secret",
+            effectiveNowMillis = t0,
+            iterations = 2_000,
+        )
+        assertNull(
+            "Must refuse overwriting active Password lock with a new password",
+            TimeLockEngine.tryActivatePasswordLock(
+                current = activePassword,
+                durationDays = 1,
+                password = "new-secret",
+                effectiveNowMillis = tMid,
+                iterations = 2_000,
+            ),
+        )
+        assertNull(
+            "Must refuse overwriting active Password lock with No-Early-Unlock",
+            TimeLockEngine.tryActivateNoEarlyUnlockLock(
+                current = activePassword,
+                durationDays = 1,
+                effectiveNowMillis = tMid,
+            ),
+        )
+
+        // Extending the existing active lock IS allowed
+        val extended = TimeLockEngine.extendLock(activeNoEarly, additionalDays = 3, effectiveNowMillis = tMid)
+        assertEquals(activeNoEarly.lockedUntilMillis + 3 * TimeLockEngine.DAY_MILLIS, extended.lockedUntilMillis)
+
+        // Once the lock expires, activating a new lock succeeds again
+        val afterExpiry = activeNoEarly.lockedUntilMillis + 1_000L
+        val freshLock = TimeLockEngine.tryActivateNoEarlyUnlockLock(
+            current = activeNoEarly,
+            durationDays = 7,
+            effectiveNowMillis = afterExpiry,
+        )
+        assertNotNull("Activating a new lock after expiry must succeed", freshLock)
+        assertEquals(TimeLockMode.NO_EARLY_UNLOCK, freshLock!!.mode)
+    }
+
+    @Test
+    fun timeLock_blocksPrayerCityGpsMethodMadhabAndOffsetChangesWhileLocked() {
+        val t0 = 1_760_000_000_000L
+        val locked = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 7, effectiveNowMillis = t0)
+        val tMid = t0 + TimeLockEngine.DAY_MILLIS
+        val afterExpiry = locked.lockedUntilMillis + 1_000L
+
+        PrayerConfigMutation.entries.forEach { mutation ->
+            val isLoosening = TimeLockEngine.isPrayerConfigMutationLoosening(mutation)
+            assertTrue("Expected $mutation to be treated as loosening", isLoosening)
+            assertTrue(
+                "Expected $mutation to be blocked while Time Lock is active",
+                TimeLockEngine.isChangeBlockedByTimeLock(locked, isLoosening, tMid),
+            )
+            assertFalse(
+                "Expected $mutation to be allowed after Time Lock expires",
+                TimeLockEngine.isChangeBlockedByTimeLock(locked, isLoosening, afterExpiry),
+            )
+        }
+    }
+
+    @Test
+    fun timeLock_blocksScheduleStartTimeChangeAndOtherLooseningEditsWhileLocked() {
+        val t0 = 1_760_000_000_000L
+        val locked = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 7, effectiveNowMillis = t0)
+        val tMid = t0 + TimeLockEngine.DAY_MILLIS
+
+        val enabledSchedule = FocusScheduleEntity(
+            id = 1L,
+            label = "Morning Deep Work",
+            hour24 = 8,
+            minute = 30,
+            durationMinutes = 90,
+            daysMask = "0,1,2,3,4",
+            isEnabled = true,
+        )
+
+        // Changing hour24 on an enabled schedule -> loosening & blocked
+        val hourChanged = TimeLockEngine.isScheduleEditLoosening(
+            existing = enabledSchedule,
+            nextHour24 = 9,
+            nextMinute = 30,
+            nextDurationMinutes = 90,
+            nextDaysMask = "0,1,2,3,4",
+            nextIsEnabled = true,
+        )
+        assertTrue("Changing hour24 on enabled schedule must be loosening", hourChanged)
+        assertTrue(TimeLockEngine.isChangeBlockedByTimeLock(locked, hourChanged, tMid))
+
+        // Changing minute on an enabled schedule -> loosening & blocked
+        val minuteChanged = TimeLockEngine.isScheduleEditLoosening(
+            existing = enabledSchedule,
+            nextHour24 = 8,
+            nextMinute = 45,
+            nextDurationMinutes = 90,
+            nextDaysMask = "0,1,2,3,4",
+            nextIsEnabled = true,
+        )
+        assertTrue("Changing minute on enabled schedule must be loosening", minuteChanged)
+        assertTrue(TimeLockEngine.isChangeBlockedByTimeLock(locked, minuteChanged, tMid))
+
+        // Shortening duration, removing a day, or disabling -> loosening & blocked
+        assertTrue(
+            TimeLockEngine.isScheduleEditLoosening(
+                existing = enabledSchedule,
+                nextHour24 = 8,
+                nextMinute = 30,
+                nextDurationMinutes = 60,
+                nextDaysMask = "0,1,2,3,4",
+                nextIsEnabled = true,
+            ),
+        )
+        assertTrue(
+            TimeLockEngine.isScheduleEditLoosening(
+                existing = enabledSchedule,
+                nextHour24 = 8,
+                nextMinute = 30,
+                nextDurationMinutes = 90,
+                nextDaysMask = "0,1,2,3",
+                nextIsEnabled = true,
+            ),
+        )
+        assertTrue(
+            TimeLockEngine.isScheduleEditLoosening(
+                existing = enabledSchedule,
+                nextHour24 = 8,
+                nextMinute = 30,
+                nextDurationMinutes = 90,
+                nextDaysMask = "0,1,2,3,4",
+                nextIsEnabled = false,
+            ),
+        )
+
+        // Keeping exact start time while lengthening duration or adding days -> tightening (allowed!)
+        val tightened = TimeLockEngine.isScheduleEditLoosening(
+            existing = enabledSchedule,
+            nextHour24 = 8,
+            nextMinute = 30,
+            nextDurationMinutes = 120,
+            nextDaysMask = "0,1,2,3,4,5",
+            nextIsEnabled = true,
+        )
+        assertFalse("Lengthening duration and adding days with same start time must be allowed", tightened)
+        assertFalse(TimeLockEngine.isChangeBlockedByTimeLock(locked, tightened, tMid))
+
+        // Editing a disabled schedule (including changing its start time and enabling it) -> allowed
+        val disabledSchedule = enabledSchedule.copy(isEnabled = false)
+        assertFalse(
+            TimeLockEngine.isScheduleEditLoosening(
+                existing = disabledSchedule,
+                nextHour24 = 11,
+                nextMinute = 0,
+                nextDurationMinutes = 30,
+                nextDaysMask = "0",
+                nextIsEnabled = true,
+            ),
+        )
+    }
+
+    @Test
+    fun timeLock_cycleAppPermissionModeBlocksWideningAndAllowsNarrowingWhileLocked() {
+        val t0 = 1_760_000_000_000L
+        val locked = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 7, effectiveNowMillis = t0)
+        val tMid = t0 + TimeLockEngine.DAY_MILLIS
+
+        // Disabled built-in app: cycling mode would flip isPermitted=true -> widening (blocked)
+        val blockedRule = AllowedAppRuleEntity(
+            id = 5L,
+            appName = "Messages",
+            permissionMode = "Blocked",
+            iconKey = "messages",
+            isPermitted = false,
+            isHighlighted = false,
+            sortOrder = 4,
+        )
+        assertTrue(
+            "Cycling a disabled app rule widens access and must be blocked under Time Lock",
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                locked,
+                TimeLockEngine.isAppPermissionModeCycleLoosening(blockedRule),
+                tMid,
+            ),
+        )
+
+        // Permitted app in Starred contacts -> Unrestricted widens access -> blocked
+        val starredRule = blockedRule.copy(isPermitted = true, permissionMode = "Starred contacts")
+        assertEquals("Unrestricted", TimeLockEngine.nextAppPermissionMode(starredRule.permissionMode))
+        assertTrue(
+            "Cycling from Starred contacts to Unrestricted widens access and must be blocked",
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                locked,
+                TimeLockEngine.isAppPermissionModeCycleLoosening(starredRule),
+                tMid,
+            ),
+        )
+
+        // Permitted app stepping to narrower modes (Unrestricted -> Background play -> View only -> Starred contacts) -> allowed
+        listOf("Unrestricted", "Background play", "View only").forEach { mode ->
+            val rule = blockedRule.copy(isPermitted = true, permissionMode = mode)
+            assertFalse(
+                "Narrowing cycle from $mode must be allowed under Time Lock",
+                TimeLockEngine.isChangeBlockedByTimeLock(
+                    locked,
+                    TimeLockEngine.isAppPermissionModeCycleLoosening(rule),
+                    tMid,
+                ),
+            )
+        }
+    }
 }
+
 
 

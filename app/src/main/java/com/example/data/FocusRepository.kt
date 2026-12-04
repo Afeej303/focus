@@ -90,9 +90,7 @@ class FocusRepository(
     }
 
     suspend fun cycleAppPermissionMode(rule: AllowedAppRuleEntity) {
-        val modes = listOf("Unrestricted", "Background play", "View only", "Starred contacts")
-        val currentIdx = modes.indexOf(rule.permissionMode)
-        val nextMode = modes[(currentIdx + 1) % modes.size]
+        val nextMode = com.example.service.TimeLockEngine.nextAppPermissionMode(rule.permissionMode)
         dao.updateAppRule(rule.copy(isPermitted = true, permissionMode = nextMode))
     }
 

@@ -272,7 +272,9 @@ fun TimeLockSetupDialog(
     onDismiss: () -> Unit,
     onActivatePassword: (durationDays: Int, password: String) -> Unit,
     onActivateNoEarlyUnlock: (durationDays: Int) -> Unit,
+    isTimeLockActive: Boolean = false,
 ) {
+    if (isTimeLockActive) return
     var selectedDays by remember { mutableIntStateOf(7) }
     var selectedMode by remember { mutableStateOf(TimeLockMode.PASSWORD) }
     var password by remember { mutableStateOf("") }

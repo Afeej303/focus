@@ -83,6 +83,9 @@ fun SettingsScreen(
     val pinnedTzId = uiState.preferences.pinnedTimeZoneId.ifBlank { TimeZone.getDefault().id }
 
     LaunchedEffect(uiState.isTimeLockActive) {
+        if (uiState.isTimeLockActive && showTimeLockSetup) {
+            showTimeLockSetup = false
+        }
         if (!uiState.isTimeLockActive && showTimeLockUnlock) {
             showTimeLockUnlock = false
         }
@@ -193,7 +196,11 @@ fun SettingsScreen(
                 TimeLockCard(
                     timeLockState = uiState.timeLockState,
                     effectiveNowMillis = uiState.effectiveNowMillis,
-                    onEnableClick = { showTimeLockSetup = true },
+                    onEnableClick = {
+                        if (!uiState.isTimeLockActive) {
+                            showTimeLockSetup = true
+                        }
+                    },
                     onExtendClick = { showTimeLockExtend = true },
                     onUnlockClick = {
                         onClearTimeLockUnlockFeedback()
@@ -343,11 +350,12 @@ fun SettingsScreen(
         }
     }
 
-    if (showTimeLockSetup) {
+    if (showTimeLockSetup && !uiState.isTimeLockActive) {
         TimeLockSetupDialog(
             onDismiss = { showTimeLockSetup = false },
             onActivatePassword = onActivatePasswordTimeLock,
             onActivateNoEarlyUnlock = onActivateNoEarlyUnlockTimeLock,
+            isTimeLockActive = uiState.isTimeLockActive,
         )
     }
 
