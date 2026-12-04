@@ -758,6 +758,131 @@ fun TimeLockEarlyUnlockDialog(
 }
 
 @Composable
+fun DisableUninstallProtectionDialog(
+    timeLockState: TimeLockState,
+    effectiveNowMillis: Long,
+    feedbackMessage: String?,
+    onDismiss: () -> Unit,
+    onSubmitPassword: (String) -> Unit,
+) {
+    var candidate by remember { mutableStateOf("") }
+    val isLockedOut = TimeLockEngine.isInPasswordLockout(timeLockState, effectiveNowMillis)
+    val lockoutWait = TimeLockEngine.formatDurationRemaining(
+        TimeLockEngine.remainingLockoutMillis(timeLockState, effectiveNowMillis),
+    )
+    val remainingLock = TimeLockEngine.formatDurationRemaining(
+        TimeLockEngine.remainingLockMillis(timeLockState, effectiveNowMillis),
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 440.dp)
+                .testTag("disable_admin_password_dialog")
+                .neuRaised(28.dp, VesperSurfaceContainer, NeuDepth.Raised)
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_uninstall_protection_disable_dialog_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = VesperOnSurface,
+                )
+                Text(
+                    text = stringResource(
+                        R.string.settings_uninstall_protection_disable_dialog_body,
+                        remainingLock,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperOnSurfaceVariant,
+                )
+            }
+
+            if (isLockedOut) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .neuPressed(16.dp, VesperSurfaceContainerLow)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.time_lock_locked_out_error, lockoutWait),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VesperError,
+                    )
+                }
+            } else {
+                NeumorphicPasswordInput(
+                    value = candidate,
+                    onValueChange = { candidate = it },
+                    placeholder = stringResource(R.string.time_lock_enter_password_hint),
+                    testTag = "disable_admin_password_input",
+                )
+            }
+
+            if (feedbackMessage != null) {
+                Text(
+                    text = feedbackMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperError,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .neuRaised(18.dp, VesperSurfaceContainer, NeuDepth.RaisedSmall)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onDismiss)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.close_action),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = VesperOnSurfaceVariant,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .testTag("disable_admin_submit_button")
+                        .minimumInteractiveComponentSize()
+                        .neuRaised(
+                            cornerRadius = 18.dp,
+                            backgroundColor = if (isLockedOut || candidate.isEmpty()) VesperSurfaceContainer else VesperPrimary,
+                            depth = NeuDepth.RaisedSmall,
+                        )
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(enabled = !isLockedOut && candidate.isNotEmpty()) {
+                            onSubmitPassword(candidate)
+                        }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_uninstall_protection_disable_cta),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isLockedOut || candidate.isEmpty()) VesperOnSurfaceVariant else VesperOnPrimary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ModePillButton(
     label: String,
     selected: Boolean,

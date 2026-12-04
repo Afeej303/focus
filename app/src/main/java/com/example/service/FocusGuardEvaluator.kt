@@ -23,6 +23,7 @@ import java.util.Locale
 enum class BlockReason {
     NONE,
     AUTO_TIME_DISABLED,
+    TIME_LOCK_PROTECTED,
     FOCUS_SESSION,
     APP_RULE_BLOCKED,
     APP_RULE_DAILY_LIMIT_REACHED,
@@ -96,13 +97,32 @@ object FocusGuardEvaluator {
         "com.samsung.android.settings",
     )
 
-    private val SETTINGS_AND_RESTRICTED_PACKAGES = KNOWN_SETTINGS_PACKAGES + setOf(
+    /**
+     * Android package-installer packages blocked (including uninstall confirmation dialogs)
+     * whenever a Time Lock is active.
+     */
+    val PACKAGE_INSTALLER_PACKAGES: Set<String> = setOf(
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+        "com.samsung.android.packageinstaller",
+    )
+
+    /**
+     * Single easy-to-edit list of Settings window `AccessibilityEvent.className` substrings
+     * blocked while a Time Lock is active (no screen content reading).
+     */
+    val TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS: List<String> = listOf(
+        "DeviceAdmin",
+        "Accessibility",
+        "InstalledAppDetails",
+        "AppInfo",
+        "AppDetail",
+    )
+
+    private val SETTINGS_AND_RESTRICTED_PACKAGES = KNOWN_SETTINGS_PACKAGES + PACKAGE_INSTALLER_PACKAGES + setOf(
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
         "com.samsung.android.permissioncontroller",
-        "com.android.packageinstaller",
-        "com.google.android.packageinstaller",
-        "com.samsung.android.packageinstaller",
         "com.miui.securitycenter",
         "com.coloros.safecenter",
         "com.oplus.safecenter",
@@ -118,6 +138,29 @@ object FocusGuardEvaluator {
         resolvedSettingsPackages: Set<String> = emptySet(),
     ): Boolean {
         return packageName in KNOWN_SETTINGS_PACKAGES || packageName in resolvedSettingsPackages
+    }
+
+    /**
+     * Blocking-side Settings matcher used for Time Lock class-name filtering, Strict Lock,
+     * and debug-only SettingsClassRecorder logging.
+     */
+    fun isSettingsPackageForBlocking(
+        packageName: String,
+        resolvedSettingsPackages: Set<String> = emptySet(),
+    ): Boolean {
+        if (isSettingsPackage(packageName, resolvedSettingsPackages)) return true
+        return packageName.lowercase(Locale.US).endsWith(".settings")
+    }
+
+    fun isPackageInstallerPackage(packageName: String): Boolean {
+        return packageName in PACKAGE_INSTALLER_PACKAGES
+    }
+
+    fun isTimeLockBlockedSettingsClass(className: String?): Boolean {
+        if (className.isNullOrBlank()) return false
+        return TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS.any { token ->
+            className.contains(token, ignoreCase = true)
+        }
     }
 
     /**
@@ -151,20 +194,22 @@ object FocusGuardEvaluator {
     }
 
     /**
-     * Evaluates whether [packageName] must be kicked back, returning both the boolean decision
-     * and the exact [BlockReason]:
+     * Evaluates whether [packageName] (and optional [className] from `AccessibilityEvent.className`,
+     * never screen content) must be kicked back, returning both the boolean decision and [BlockReason]:
      *
-     * 1. **Fail-closed on AUTO_TIME (only when NO focus window is active)**: if [autoTimeEnabled]
+     * 1. **Time Lock anti-tamper protection (when [isTimeLockActive] is `true`)**:
+     *    - Always blocks [PACKAGE_INSTALLER_PACKAGES] (including uninstall dialogs).
+     *    - For Settings packages, blocks windows whose [className] contains any entry in
+     *      [TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS].
+     *    - When [strictLockEnabled] is also `true` (and auto-time isn't in fail-closed recovery),
+     *      blocks the entire Settings package even outside focus windows.
+     *    - When [isTimeLockActive] is `false`, none of these checks apply.
+     * 2. **Fail-closed on AUTO_TIME (only when NO focus window is active)**: if [autoTimeEnabled]
      *    is `false` and [isFocusActive] is `false`, block EVERY package except exact known/resolved
      *    Settings packages, SystemUI, dialer/emergency packages, and [ownPackageName].
-     *    When [autoTimeEnabled] is `false` AND [isFocusActive] is `true`, fall through to normal
-     *    focus-window rules so Settings and restricted packages remain blocked during the window.
-     * 2. **Per-app rules** ([appRulesByPackage], gated by [appBlockingEnabled]): if the package
-     *    has a [AppRuleMode.BLOCKED] rule, or a [AppRuleMode.DAILY_LIMIT] rule with
-     *    `usedToday >= limitMinutes`, block it.
-     * 3. **Active focus window**: whenever [isFocusActive] is `true`, ALWAYS enforce Settings,
-     *    PermissionController, PackageInstaller, and non-allowlisted app blocking (no instant
-     *    bypass switch).
+     * 3. **Per-app rules** ([appRulesByPackage], gated by [appBlockingEnabled]).
+     * 4. **Active focus window**: whenever [isFocusActive] is `true`, ALWAYS enforce Settings,
+     *    PermissionController, PackageInstaller, and non-allowlisted app blocking.
      */
     fun evaluatePackageBlock(
         packageName: String?,
@@ -178,6 +223,9 @@ object FocusGuardEvaluator {
         resolvedSettingsPackages: Set<String> = emptySet(),
         appRulesByPackage: Map<String, AppRule> = emptyMap(),
         usedTodayMillisProvider: (String) -> Long = { 0L },
+        className: String? = null,
+        isTimeLockActive: Boolean = false,
+        strictLockEnabled: Boolean = false,
     ): BlockDecision {
         if (packageName.isNullOrBlank()) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
@@ -186,8 +234,28 @@ object FocusGuardEvaluator {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
         }
 
-        // 1. Fail-closed on automatic date & time ONLY when no focus window is active.
-        // If a focus window IS active, apply normal focus-window rules below (Settings blocked).
+        val isSettingsBlocking = isSettingsPackageForBlocking(packageName, resolvedSettingsPackages)
+
+        // 1a. While a Time Lock is active, always block package installers and sensitive Settings screens
+        if (isTimeLockActive) {
+            if (isPackageInstallerPackage(packageName)) {
+                return BlockDecision(
+                    shouldBlock = true,
+                    reason = BlockReason.TIME_LOCK_PROTECTED,
+                    blockedPackageName = packageName,
+                )
+            }
+            if (isSettingsBlocking && isTimeLockBlockedSettingsClass(className)) {
+                return BlockDecision(
+                    shouldBlock = true,
+                    reason = BlockReason.TIME_LOCK_PROTECTED,
+                    blockedPackageName = packageName,
+                )
+            }
+        }
+
+        // 2. Fail-closed on automatic date & time ONLY when no focus window is active.
+        // Allows non-sensitive Settings (e.g. Date & Time) so the user can re-enable AUTO_TIME.
         if (!autoTimeEnabled && !isFocusActive) {
             return if (isFailClosedAutoTimeAllowedPackage(
                     packageName = packageName,
@@ -206,7 +274,17 @@ object FocusGuardEvaluator {
             }
         }
 
-        // 2. Per-app rules (BLOCKED or DAILY_LIMIT reached), gated by App blocking master switch
+        // 1b. Opt-in Strict Lock: while a Time Lock is active, deny the whole Settings package
+        // even outside focus windows.
+        if (isTimeLockActive && strictLockEnabled && isSettingsBlocking) {
+            return BlockDecision(
+                shouldBlock = true,
+                reason = BlockReason.TIME_LOCK_PROTECTED,
+                blockedPackageName = packageName,
+            )
+        }
+
+        // 3. Per-app rules (BLOCKED or DAILY_LIMIT reached), gated by App blocking master switch
         val appRule = appRulesByPackage[packageName]
         if (appRule != null &&
             appBlockingEnabled &&
@@ -239,7 +317,7 @@ object FocusGuardEvaluator {
             }
         }
 
-        // 3. Active focus window allowlist enforcement (always active during focus windows)
+        // 4. Active focus window allowlist enforcement (always active during focus windows)
         if (!isFocusActive) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
         }
@@ -281,6 +359,9 @@ object FocusGuardEvaluator {
         resolvedSettingsPackages: Set<String> = emptySet(),
         appRulesByPackage: Map<String, AppRule> = emptyMap(),
         usedTodayMillisProvider: (String) -> Long = { 0L },
+        className: String? = null,
+        isTimeLockActive: Boolean = false,
+        strictLockEnabled: Boolean = false,
     ): Boolean = evaluatePackageBlock(
         packageName = packageName,
         ownPackageName = ownPackageName,
@@ -293,6 +374,9 @@ object FocusGuardEvaluator {
         resolvedSettingsPackages = resolvedSettingsPackages,
         appRulesByPackage = appRulesByPackage,
         usedTodayMillisProvider = usedTodayMillisProvider,
+        className = className,
+        isTimeLockActive = isTimeLockActive,
+        strictLockEnabled = strictLockEnabled,
     ).shouldBlock
 
     /**

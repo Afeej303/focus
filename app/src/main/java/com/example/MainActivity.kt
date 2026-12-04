@@ -42,6 +42,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.service.AdminReceiver
 import com.example.service.FocusSessionController
 import com.example.ui.components.PrayerFocusCallbacks
 import com.example.ui.components.VesperBottomDock
@@ -143,6 +144,17 @@ fun VesperFocusApp(
 
     val openAutoTimeDateSettings: () -> Unit = {
         openDateTimeSettings(context)
+    }
+
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { viewModel.refreshGuardPermissions() },
+    )
+
+    val requestEnableDeviceAdmin: () -> Unit = {
+        runCatching {
+            deviceAdminLauncher.launch(AdminReceiver.buildEnableAdminIntent(context))
+        }
     }
 
     val openExactAlarmPermissionSettings: () -> Unit = {
@@ -277,6 +289,7 @@ fun VesperFocusApp(
                     onOpenRules = { navigateToTab(VesperNavRoutes.ROUTE_SETTINGS) },
                     onOpenApps = { navigateToTab(VesperNavRoutes.ROUTE_APPS) },
                     onRequestOverlayPermission = openOverlayPermissionSettings,
+                    onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
                 )
             }
 
@@ -325,11 +338,16 @@ fun VesperFocusApp(
                     onToggleBlockNotifications = viewModel::setBlockNotifications,
                     onToggleDimLockScreen = viewModel::setDimLockScreen,
                     onToggleAutoStartSchedules = viewModel::setAutoStartSchedules,
+                    onToggleStrictLock = viewModel::setStrictLockEnabled,
                     onRequestOverlayPermission = openOverlayPermissionSettings,
                     onRequestAccessibilityGuard = openAccessibilityGuardSettings,
                     onRequestUsageAccess = openUsageAccessGuardSettings,
                     onRequestAutoTimeSettings = openAutoTimeDateSettings,
                     onRequestExactAlarmPermission = openExactAlarmPermissionSettings,
+                    onRequestEnableDeviceAdmin = requestEnableDeviceAdmin,
+                    onRequestDisableDeviceAdmin = viewModel::requestDisableDeviceAdmin,
+                    onAttemptDisableDeviceAdminWithPassword = viewModel::attemptDisableDeviceAdminWithPassword,
+                    onClearAdminDisableFeedback = viewModel::clearAdminDisableFeedback,
                     onActivatePasswordTimeLock = viewModel::activatePasswordTimeLock,
                     onActivateNoEarlyUnlockTimeLock = viewModel::activateNoEarlyUnlockTimeLock,
                     onExtendTimeLock = viewModel::extendTimeLock,

@@ -44,6 +44,20 @@ sealed class EarlyUnlockResult {
     ) : EarlyUnlockResult()
 }
 
+sealed class RemoveAdminDecision {
+    data class Allowed(val updatedLockState: TimeLockState? = null) : RemoveAdminDecision()
+    data class RefusedLocked(
+        val remainingLockMillis: Long,
+        val requiresPassword: Boolean,
+    ) : RemoveAdminDecision()
+    data class LockedOut(val remainingLockoutMillis: Long) : RemoveAdminDecision()
+    data class WrongPassword(
+        val updatedState: TimeLockState,
+        val attemptsRemainingBeforeLockout: Int,
+        val lockoutTriggeredMillis: Long,
+    ) : RemoveAdminDecision()
+}
+
 enum class PrayerConfigMutation {
     SELECT_CITY,
     DETECT_LOCATION_GPS,
@@ -104,6 +118,15 @@ object TimeLockEngine {
         isLoosening: Boolean,
         effectiveNowMillis: Long,
     ): Boolean = isLoosening && isActive(state, effectiveNowMillis)
+
+    /**
+     * Turning off Strict Lock weakens Time Lock protection and counts as loosening;
+     * turning it on is tightening and is always allowed immediately.
+     */
+    fun isStrictLockToggleLoosening(
+        currentlyEnabled: Boolean,
+        nextEnabled: Boolean,
+    ): Boolean = currentlyEnabled && !nextEnabled
 
     val APP_PERMISSION_MODES: List<String> = listOf(
         "Unrestricted",
@@ -310,6 +333,81 @@ object TimeLockEngine {
         } else {
             val updated = state.copy(failedAttempts = nextFailed)
             EarlyUnlockResult.WrongPassword(
+                updatedState = updated,
+                attemptsRemainingBeforeLockout = MAX_ATTEMPTS_BEFORE_LOCKOUT - nextFailed,
+                lockoutTriggeredMillis = 0L,
+            )
+        }
+    }
+
+    /**
+     * Evaluates whether `DevicePolicyManager.removeActiveAdmin` is allowed:
+     * - If no Time Lock is active: [RemoveAdminDecision.Allowed].
+     * - If Time Lock is active in [TimeLockMode.NO_EARLY_UNLOCK]: [RemoveAdminDecision.RefusedLocked].
+     * - If Time Lock is active in [TimeLockMode.PASSWORD]:
+     *   - Without [candidatePassword]: [RemoveAdminDecision.RefusedLocked] with `requiresPassword = true`.
+     *   - With valid password (when not locked out): [RemoveAdminDecision.Allowed] (keeps Time Lock active
+     *     while resetting failed password attempts).
+     *   - With wrong password: increments failures and applies the same 5-attempt exponential lockout.
+     */
+    fun evaluateRemoveActiveAdmin(
+        state: TimeLockState,
+        effectiveNowMillis: Long,
+        candidatePassword: String? = null,
+    ): RemoveAdminDecision {
+        if (!isActive(state, effectiveNowMillis)) {
+            return RemoveAdminDecision.Allowed()
+        }
+        val remainingLock = remainingLockMillis(state, effectiveNowMillis)
+        if (state.mode == TimeLockMode.NO_EARLY_UNLOCK) {
+            return RemoveAdminDecision.RefusedLocked(
+                remainingLockMillis = remainingLock,
+                requiresPassword = false,
+            )
+        }
+        if (candidatePassword == null) {
+            return RemoveAdminDecision.RefusedLocked(
+                remainingLockMillis = remainingLock,
+                requiresPassword = true,
+            )
+        }
+        if (isInPasswordLockout(state, effectiveNowMillis)) {
+            return RemoveAdminDecision.LockedOut(
+                remainingLockoutMillis = remainingLockoutMillis(state, effectiveNowMillis),
+            )
+        }
+
+        val matches = verifyPassword(
+            candidatePassword = candidatePassword,
+            expectedHashHex = state.passwordHashHex,
+            saltHex = state.passwordSaltHex,
+            iterations = state.passwordIterations,
+        )
+        if (matches) {
+            return RemoveAdminDecision.Allowed(
+                updatedLockState = state.copy(
+                    failedAttempts = 0,
+                    lockoutUntilMillis = 0L,
+                ),
+            )
+        }
+
+        val nextFailed = state.failedAttempts + 1
+        return if (nextFailed >= MAX_ATTEMPTS_BEFORE_LOCKOUT) {
+            val exponent = (nextFailed - MAX_ATTEMPTS_BEFORE_LOCKOUT).coerceAtMost(6)
+            val lockoutDuration = (BASE_LOCKOUT_MILLIS shl exponent).coerceAtMost(MAX_LOCKOUT_MILLIS)
+            val updated = state.copy(
+                failedAttempts = nextFailed,
+                lockoutUntilMillis = effectiveNowMillis + lockoutDuration,
+            )
+            RemoveAdminDecision.WrongPassword(
+                updatedState = updated,
+                attemptsRemainingBeforeLockout = 0,
+                lockoutTriggeredMillis = lockoutDuration,
+            )
+        } else {
+            val updated = state.copy(failedAttempts = nextFailed)
+            RemoveAdminDecision.WrongPassword(
                 updatedState = updated,
                 attemptsRemainingBeforeLockout = MAX_ATTEMPTS_BEFORE_LOCKOUT - nextFailed,
                 lockoutTriggeredMillis = 0L,

@@ -75,6 +75,7 @@ import com.example.data.CustomAllowedAppEntity
 import com.example.service.FocusSessionController
 import com.example.service.FocusWindowEngine
 import com.example.ui.components.NeuDepth
+import com.example.ui.components.TimeLockNoticeBanner
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
 import com.example.ui.state.ActiveTimerState
@@ -110,6 +111,7 @@ fun FocusSessionOverlayScreen(
     onOpenRules: () -> Unit,
     onOpenApps: () -> Unit = onOpenRules,
     onRequestOverlayPermission: () -> Unit,
+    onDismissTimeLockNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -194,6 +196,12 @@ fun FocusSessionOverlayScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        if (uiState.timeLockNotice != null && !isSystemOverlayWindow) {
+                            TimeLockNoticeBanner(
+                                message = uiState.timeLockNotice,
+                                onDismiss = onDismissTimeLockNotice,
+                            )
+                        }
                         if (!hasOverlayPermission && !isSystemOverlayWindow) {
                             OverlayPermissionBanner(onGrantClick = onRequestOverlayPermission)
                         } else if (!isLocked && !isSystemOverlayWindow && !uiState.hasAutoTimeEnabled) {
@@ -226,6 +234,15 @@ fun FocusSessionOverlayScreen(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    if (uiState.timeLockNotice != null && !isSystemOverlayWindow) {
+                        item(key = "focus_time_lock_notice") {
+                            TimeLockNoticeBanner(
+                                message = uiState.timeLockNotice,
+                                onDismiss = onDismissTimeLockNotice,
+                            )
+                        }
+                    }
+
                     if (!hasOverlayPermission && !isSystemOverlayWindow) {
                         item(key = "overlay_permission_banner") {
                             OverlayPermissionBanner(onGrantClick = onRequestOverlayPermission)

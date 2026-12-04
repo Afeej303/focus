@@ -286,6 +286,22 @@
     <string name="focus_custom_duration_confirm">Set duration</string>
     <string name="apps_tab_manage_rules_cta">Manage app rules</string>
     <string name="focus_allowlist_empty_text">No custom apps added yet. Tap Add app to allow an installed app during focus.</string>
+
+    <!-- Uninstall Protection (Device Admin) & Strict Lock -->
+    <string name="device_admin_label">Vesper Focus Uninstall Protection</string>
+    <string name="device_admin_description">Prevents uninstalling Vesper Focus while a Time Lock is active.</string>
+    <string name="device_admin_add_explanation">Enable Device Admin to prevent uninstalling Vesper Focus during an active Time Lock. Only uninstall protection is used.</string>
+    <string name="device_admin_disable_warning">Disabling Vesper Focus uninstall protection allows this app to be uninstalled and removes your Time Lock safeguard.</string>
+    <string name="settings_uninstall_protection_title">Uninstall protection</string>
+    <string name="settings_uninstall_protection_active">Active · App cannot be uninstalled while enabled</string>
+    <string name="settings_uninstall_protection_inactive">Enable Device Admin so Vesper Focus cannot be uninstalled while locked</string>
+    <string name="settings_uninstall_protection_disable_cta">Disable</string>
+    <string name="settings_uninstall_protection_locked_notice">Uninstall protection cannot be disabled while Time Lock is active (%1$s remaining).</string>
+    <string name="settings_uninstall_protection_disable_dialog_title">Disable uninstall protection</string>
+    <string name="settings_uninstall_protection_disable_dialog_body">Time Lock is active (%1$s remaining). Enter your Time Lock password to disable uninstall protection.</string>
+    <string name="settings_strict_lock_title">Strict lock</string>
+    <string name="settings_strict_lock_desc">Block all of Android Settings while a Time Lock is active, even outside focus windows</string>
+    <string name="time_lock_protected_kickback_notice">Protected by Time Lock (%1$s remaining). Uninstall and lock-bypass settings are locked.</string>
 </resources>
 
 

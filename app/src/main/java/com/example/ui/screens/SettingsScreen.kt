@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.service.TimeLockMode
+import com.example.ui.components.DisableUninstallProtectionDialog
 import com.example.ui.components.NeuDepth
 import com.example.ui.components.PrayerFocusCallbacks
 import com.example.ui.components.PrayerSettingsModal
@@ -62,11 +64,16 @@ fun SettingsScreen(
     onToggleBlockNotifications: (Boolean) -> Unit,
     onToggleDimLockScreen: (Boolean) -> Unit,
     onToggleAutoStartSchedules: (Boolean) -> Unit,
+    onToggleStrictLock: (Boolean) -> Unit = {},
     onRequestOverlayPermission: () -> Unit,
     onRequestAccessibilityGuard: () -> Unit = {},
     onRequestUsageAccess: () -> Unit = {},
     onRequestAutoTimeSettings: () -> Unit = {},
     onRequestExactAlarmPermission: () -> Unit = {},
+    onRequestEnableDeviceAdmin: () -> Unit = {},
+    onRequestDisableDeviceAdmin: () -> Unit = {},
+    onAttemptDisableDeviceAdminWithPassword: (String) -> Unit = {},
+    onClearAdminDisableFeedback: () -> Unit = {},
     onActivatePasswordTimeLock: (Int, String) -> Unit = { _, _ -> },
     onActivateNoEarlyUnlockTimeLock: (Int) -> Unit = {},
     onExtendTimeLock: (Int) -> Unit = {},
@@ -79,6 +86,7 @@ fun SettingsScreen(
     var showTimeLockSetup by remember { mutableStateOf(false) }
     var showTimeLockExtend by remember { mutableStateOf(false) }
     var showTimeLockUnlock by remember { mutableStateOf(false) }
+    var showDisableAdminDialog by remember { mutableStateOf(false) }
     var showPrayerSettingsModal by remember { mutableStateOf(false) }
 
     val pinnedTzId = uiState.preferences.pinnedTimeZoneId.ifBlank { TimeZone.getDefault().id }
@@ -89,6 +97,15 @@ fun SettingsScreen(
         }
         if (!uiState.isTimeLockActive && showTimeLockUnlock) {
             showTimeLockUnlock = false
+        }
+        if (!uiState.isTimeLockActive && showDisableAdminDialog) {
+            showDisableAdminDialog = false
+        }
+    }
+
+    LaunchedEffect(uiState.isDeviceAdminActive) {
+        if (!uiState.isDeviceAdminActive && showDisableAdminDialog) {
+            showDisableAdminDialog = false
         }
     }
 
@@ -201,25 +218,48 @@ fun SettingsScreen(
                         cardTag = "rules_auto_time_status_card",
                         buttonTag = "enable_auto_time_button",
                     )
+                    UninstallProtectionRow(
+                        isAdminActive = uiState.isDeviceAdminActive,
+                        isTimeLockActive = uiState.isTimeLockActive,
+                        onEnableClick = onRequestEnableDeviceAdmin,
+                        onDisableClick = {
+                            if (uiState.isTimeLockActive && uiState.timeLockState.mode == TimeLockMode.PASSWORD) {
+                                onClearAdminDisableFeedback()
+                                showDisableAdminDialog = true
+                            } else {
+                                onRequestDisableDeviceAdmin()
+                            }
+                        },
+                    )
                 }
             }
 
             item(key = "time_lock_section") {
                 Spacer(modifier = Modifier.height(4.dp))
-                TimeLockCard(
-                    timeLockState = uiState.timeLockState,
-                    effectiveNowMillis = uiState.effectiveNowMillis,
-                    onEnableClick = {
-                        if (!uiState.isTimeLockActive) {
-                            showTimeLockSetup = true
-                        }
-                    },
-                    onExtendClick = { showTimeLockExtend = true },
-                    onUnlockClick = {
-                        onClearTimeLockUnlockFeedback()
-                        showTimeLockUnlock = true
-                    },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TimeLockCard(
+                        timeLockState = uiState.timeLockState,
+                        effectiveNowMillis = uiState.effectiveNowMillis,
+                        onEnableClick = {
+                            if (!uiState.isTimeLockActive) {
+                                showTimeLockSetup = true
+                            }
+                        },
+                        onExtendClick = { showTimeLockExtend = true },
+                        onUnlockClick = {
+                            onClearTimeLockUnlockFeedback()
+                            showTimeLockUnlock = true
+                        },
+                    )
+                    SettingsToggleCard(
+                        title = stringResource(R.string.settings_strict_lock_title),
+                        subtitle = stringResource(R.string.settings_strict_lock_desc),
+                        checked = uiState.preferences.strictLockEnabled,
+                        onToggle = { onToggleStrictLock(!uiState.preferences.strictLockEnabled) },
+                        testTag = "rule_strict_lock",
+                        showLockIcon = uiState.isTimeLockActive && uiState.preferences.strictLockEnabled,
+                    )
+                }
             }
 
             item(key = "prayer_tz_header") {
@@ -392,6 +432,19 @@ fun SettingsScreen(
         )
     }
 
+    if (showDisableAdminDialog && uiState.isDeviceAdminActive) {
+        DisableUninstallProtectionDialog(
+            timeLockState = uiState.timeLockState,
+            effectiveNowMillis = uiState.effectiveNowMillis,
+            feedbackMessage = uiState.adminDisableFeedback,
+            onDismiss = {
+                onClearAdminDisableFeedback()
+                showDisableAdminDialog = false
+            },
+            onSubmitPassword = onAttemptDisableDeviceAdminWithPassword,
+        )
+    }
+
     if (showPrayerSettingsModal) {
         PrayerSettingsModal(
             settings = uiState.prayerSettings,
@@ -403,6 +456,123 @@ fun SettingsScreen(
                 showPrayerSettingsModal = false
             },
         )
+    }
+}
+
+@Composable
+private fun UninstallProtectionRow(
+    isAdminActive: Boolean,
+    isTimeLockActive: Boolean,
+    onEnableClick: () -> Unit,
+    onDisableClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rules_uninstall_protection_card")
+            .neuRaised(
+                cornerRadius = 20.dp,
+                backgroundColor = VesperSurfaceContainer,
+                depth = NeuDepth.RaisedSmall,
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_uninstall_protection_title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VesperOnSurface,
+                )
+                if (isAdminActive) {
+                    Box(
+                        modifier = Modifier
+                            .neuPressed(
+                                cornerRadius = 999.dp,
+                                backgroundColor = VesperSurfaceContainerLow,
+                            )
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.overlay_permission_granted_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VesperSuccess,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = stringResource(
+                    if (isAdminActive) R.string.settings_uninstall_protection_active
+                    else R.string.settings_uninstall_protection_inactive,
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = VesperOnSurfaceVariant,
+            )
+        }
+
+        if (isAdminActive) {
+            Row(
+                modifier = Modifier
+                    .testTag("disable_uninstall_protection_button")
+                    .minimumInteractiveComponentSize()
+                    .neuRaised(
+                        cornerRadius = 999.dp,
+                        backgroundColor = VesperSurfaceContainer,
+                        depth = NeuDepth.RaisedSmall,
+                    )
+                    .clip(CircleShape)
+                    .clickable(onClick = onDisableClick)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (isTimeLockActive) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = stringResource(R.string.time_lock_locked_cd),
+                        tint = VesperPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_uninstall_protection_disable_cta),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperOnSurfaceVariant,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .testTag("enable_uninstall_protection_button")
+                    .minimumInteractiveComponentSize()
+                    .neuRaised(
+                        cornerRadius = 999.dp,
+                        backgroundColor = VesperPrimary,
+                        depth = NeuDepth.RaisedSmall,
+                    )
+                    .clip(CircleShape)
+                    .clickable(onClick = onEnableClick)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.rules_guard_enable_cta),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperOnPrimary,
+                )
+            }
+        }
     }
 }
 

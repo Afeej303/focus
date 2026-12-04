@@ -3,14 +3,17 @@ package com.example.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.os.SystemClock
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import com.example.BuildConfig
 
 /**
  * Least-privilege AccessibilityService that observes ONLY window state changes
- * (`TYPE_WINDOW_STATE_CHANGED`, `canRetrieveWindowContent="false"`) and never inspects
- * screen content or collapses the notification shade.
+ * (`TYPE_WINDOW_STATE_CHANGED`, `canRetrieveWindowContent="false"`) and inspects ONLY
+ * `event.packageName` and `event.className` — never screen content or notification shade.
  *
  * Enforces:
+ * - Time Lock anti-tamper blocking (package installers, sensitive Settings classes, Strict Lock)
  * - Fail-closed restriction when Automatic Date & Time (`Settings.Global.AUTO_TIME`) is off
  * - Active focus session allowlist enforcement (statelessly checked via [FocusSessionController.isFocusActiveNow])
  * - Per-app BLOCKED and DAILY_LIMIT rules (with single-shot delayed limit check, zero polling)
@@ -33,9 +36,23 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
         val packageName = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
+        val className = event.className?.toString()
+
+        if (BuildConfig.DEBUG && FocusGuardEvaluator.isSettingsPackageForBlocking(
+                packageName = packageName,
+                resolvedSettingsPackages = FocusSessionController.getResolvedSettingsPackages(),
+            )
+        ) {
+            Log.d(
+                SETTINGS_CLASS_RECORDER_TAG,
+                "package=$packageName className=${className ?: "<null>"}",
+            )
+        }
+
         val decision = FocusSessionController.onAccessibilityWindowStateChanged(
             context = applicationContext,
             packageName = packageName,
+            className = className,
         )
         if (!decision.shouldBlock) {
             return
@@ -78,6 +95,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val KICKBACK_COOLDOWN_MS = 350L
+        private const val SETTINGS_CLASS_RECORDER_TAG = "SettingsClassRecorder"
 
         @Volatile
         var isRunning: Boolean = false

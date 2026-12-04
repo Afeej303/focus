@@ -9,6 +9,7 @@ import com.example.prayer.PrayerAsrMadhab
 import com.example.prayer.PrayerCalcMethod
 import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
+import com.example.service.AdminReceiver
 import com.example.service.AppRulePolicyEngine
 import com.example.service.BlockReason
 import com.example.service.EarlyUnlockResult
@@ -19,6 +20,7 @@ import com.example.service.FocusWindowSource
 import com.example.service.ForegroundUsageCache
 import com.example.service.PersistedManualWindow
 import com.example.service.PrayerConfigMutation
+import com.example.service.RemoveAdminDecision
 import com.example.service.TimeLockEngine
 import com.example.service.TimeLockMode
 import com.example.service.UsageEventKind
@@ -1991,6 +1993,260 @@ class ExampleUnitTest {
             timeZone = tz,
         )
         assertEquals("Alarm 500ms away must still trigger today rather than skipping a day", targetMillis, next)
+    }
+
+    @Test
+    fun timeLockGuard_blocksPackageInstallerAndUninstallDialogsWhileLocked() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val installerPackages = listOf(
+            "com.google.android.packageinstaller",
+            "com.android.packageinstaller",
+            "com.samsung.android.packageinstaller",
+        )
+        val windowClasses = listOf(
+            "com.android.packageinstaller.UninstallerActivity",
+            "android.app.AlertDialog",
+            null,
+        )
+
+        installerPackages.forEach { pkg ->
+            windowClasses.forEach { cls ->
+                val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                    packageName = pkg,
+                    ownPackageName = ownPkg,
+                    allowedExternalPackages = emptySet(),
+                    activeImePackages = emptySet(),
+                    isFocusActive = false,
+                    appBlockingEnabled = false,
+                    autoTimeEnabled = true,
+                    className = cls,
+                    isTimeLockActive = true,
+                    strictLockEnabled = false,
+                )
+                assertTrue(
+                    "Expected $pkg ($cls) to be blocked while Time Lock is active",
+                    decision.shouldBlock,
+                )
+                assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
+            }
+        }
+    }
+
+    @Test
+    fun timeLockGuard_blocksDeviceAdminAndSensitiveSettingsClassesWhileLocked() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val sensitiveClasses = listOf(
+            "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+            "com.android.settings.DeviceAdminSettings",
+            "com.android.settings.accessibility.AccessibilitySettings",
+            "com.android.settings.applications.InstalledAppDetailsTop",
+            "com.android.settings.spa.app.appinfo.AppInfoSettings",
+            "com.samsung.android.settings.AppDetailActivity",
+        )
+
+        sensitiveClasses.forEach { cls ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = true,
+                className = cls,
+                isTimeLockActive = true,
+                strictLockEnabled = false,
+            )
+            assertTrue(
+                "Expected Settings class $cls to be blocked while Time Lock is active",
+                decision.shouldBlock,
+            )
+            assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
+        }
+
+        // Unrelated Settings screens remain accessible while Strict lock is off
+        val wifiSettings = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.settings",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+            className = "com.android.settings.wifi.WifiSettings",
+            isTimeLockActive = true,
+            strictLockEnabled = false,
+        )
+        assertFalse(
+            "Non-sensitive Settings screen must remain allowed when Strict lock is off",
+            wifiSettings.shouldBlock,
+        )
+    }
+
+    @Test
+    fun timeLockGuard_blocksNothingWhenNoTimeLockIsActive() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+
+        val cases = listOf(
+            "com.google.android.packageinstaller" to "com.android.packageinstaller.UninstallerActivity",
+            "com.android.packageinstaller" to null,
+            "com.samsung.android.packageinstaller" to "android.app.AlertDialog",
+            "com.android.settings" to "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+            "com.android.settings" to "com.android.settings.accessibility.AccessibilitySettings",
+            "com.android.settings" to "com.android.settings.applications.InstalledAppDetailsTop",
+            "com.samsung.android.settings" to "com.samsung.android.settings.WifiSettings",
+        )
+
+        cases.forEach { (pkg, cls) ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = true,
+                className = cls,
+                isTimeLockActive = false,
+                strictLockEnabled = true,
+            )
+            assertFalse(
+                "Expected $pkg ($cls) NOT to be blocked when no Time Lock is active",
+                decision.shouldBlock,
+            )
+        }
+    }
+
+    @Test
+    fun strictLock_blocksWholeSettingsWhileLockedAndTurningOffCountsAsLoosening() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val resolvedOemSettings = setOf("com.oem.settingshub")
+
+        // With Strict lock ON and Time Lock active, ALL Settings windows are blocked outside focus
+        listOf(
+            "com.android.settings" to "com.android.settings.Settings",
+            "com.android.settings" to "com.android.settings.wifi.WifiSettings",
+            "com.android.settings" to null,
+            "com.samsung.android.settings" to "com.samsung.android.settings.homepage.SettingsHomepageActivity",
+            "com.oem.settingshub" to "com.oem.settingshub.MainActivity",
+        ).forEach { (pkg, cls) ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = true,
+                resolvedSettingsPackages = resolvedOemSettings,
+                className = cls,
+                isTimeLockActive = true,
+                strictLockEnabled = true,
+            )
+            assertTrue(
+                "Expected $pkg ($cls) to be blocked under Strict lock while Time Lock is active",
+                decision.shouldBlock,
+            )
+            assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
+        }
+
+        // Turning Strict lock OFF while locked counts as loosening and is refused by Time Lock
+        val t0 = 1_760_000_000_000L
+        val locked = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 5, effectiveNowMillis = t0)
+        assertTrue(TimeLockEngine.isStrictLockToggleLoosening(currentlyEnabled = true, nextEnabled = false))
+        assertTrue(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = TimeLockEngine.isStrictLockToggleLoosening(true, false),
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+
+        // Turning Strict lock ON while locked is tightening -> allowed
+        assertFalse(TimeLockEngine.isStrictLockToggleLoosening(currentlyEnabled = false, nextEnabled = true))
+        assertFalse(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = TimeLockEngine.isStrictLockToggleLoosening(false, true),
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun removeActiveAdmin_refusedWhileLockedAndAllowedWithPasswordOrWhenUnlocked() {
+        val t0 = 1_760_000_000_000L
+        val tMid = t0 + TimeLockEngine.DAY_MILLIS
+
+        // 1. No-Early-Unlock lock active -> refuses and NEVER invokes removeActiveAdmin
+        val noEarlyLock = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 7, effectiveNowMillis = t0)
+        var removedCount = 0
+        val noEarlyDecision = AdminReceiver.removeActiveAdminIfAllowed(
+            timeLockState = noEarlyLock,
+            effectiveNowMillis = tMid,
+            candidatePassword = null,
+            performRemoveAdmin = { removedCount++ },
+        )
+        assertTrue("Expected RefusedLocked in No-Early-Unlock mode", noEarlyDecision is RemoveAdminDecision.RefusedLocked)
+        val refusedNoEarly = noEarlyDecision as RemoveAdminDecision.RefusedLocked
+        assertFalse(refusedNoEarly.requiresPassword)
+        assertEquals(6 * TimeLockEngine.DAY_MILLIS, refusedNoEarly.remainingLockMillis)
+        assertEquals(0, removedCount)
+
+        // 2. Password lock active without password -> refuses with requiresPassword=true
+        var passwordLock = TimeLockEngine.createPasswordLock(
+            durationDays = 7,
+            password = "admin-unlock-pass",
+            effectiveNowMillis = t0,
+            iterations = 2_000,
+        )
+        val noPassDecision = AdminReceiver.removeActiveAdminIfAllowed(
+            timeLockState = passwordLock,
+            effectiveNowMillis = tMid,
+            candidatePassword = null,
+            performRemoveAdmin = { removedCount++ },
+        )
+        assertTrue(noPassDecision is RemoveAdminDecision.RefusedLocked)
+        assertTrue((noPassDecision as RemoveAdminDecision.RefusedLocked).requiresPassword)
+        assertEquals(0, removedCount)
+
+        // 3. Password lock active with wrong password -> refuses and does NOT remove admin
+        val wrongDecision = AdminReceiver.removeActiveAdminIfAllowed(
+            timeLockState = passwordLock,
+            effectiveNowMillis = tMid,
+            candidatePassword = "wrong-password",
+            performRemoveAdmin = { removedCount++ },
+        )
+        assertTrue(wrongDecision is RemoveAdminDecision.WrongPassword)
+        passwordLock = (wrongDecision as RemoveAdminDecision.WrongPassword).updatedState
+        assertEquals(1, passwordLock.failedAttempts)
+        assertEquals(0, removedCount)
+
+        // 4. Password lock active with correct password -> allows and invokes removeActiveAdmin
+        val correctDecision = AdminReceiver.removeActiveAdminIfAllowed(
+            timeLockState = passwordLock,
+            effectiveNowMillis = tMid + 1_000L,
+            candidatePassword = "admin-unlock-pass",
+            performRemoveAdmin = { removedCount++ },
+        )
+        assertTrue("Expected Allowed with valid password", correctDecision is RemoveAdminDecision.Allowed)
+        assertEquals(1, removedCount)
+        // Time Lock stays active while failed attempts are reset
+        val updatedLock = (correctDecision as RemoveAdminDecision.Allowed).updatedLockState
+        assertNotNull(updatedLock)
+        assertTrue(TimeLockEngine.isActive(updatedLock!!, tMid + 1_000L))
+        assertEquals(0, updatedLock.failedAttempts)
+
+        // 5. After Time Lock expires (or when no lock is active) -> allowed with no password
+        val afterExpiry = noEarlyLock.lockedUntilMillis + 1_000L
+        val unlockedDecision = AdminReceiver.removeActiveAdminIfAllowed(
+            timeLockState = noEarlyLock,
+            effectiveNowMillis = afterExpiry,
+            candidatePassword = null,
+            performRemoveAdmin = { removedCount++ },
+        )
+        assertTrue("Expected Allowed once Time Lock has expired", unlockedDecision is RemoveAdminDecision.Allowed)
+        assertEquals(2, removedCount)
     }
 }
 
