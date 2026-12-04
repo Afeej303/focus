@@ -17,7 +17,26 @@ import android.provider.Settings
 import android.util.Log
 import android.view.inputmethod.InputMethodManager
 import com.example.data.AllowedAppRuleEntity
+import com.example.data.AppRule
+import com.example.data.AppRuleMode
 import java.util.Locale
+
+enum class BlockReason {
+    NONE,
+    AUTO_TIME_DISABLED,
+    FOCUS_SESSION,
+    APP_RULE_BLOCKED,
+    APP_RULE_DAILY_LIMIT_REACHED,
+}
+
+data class BlockDecision(
+    val shouldBlock: Boolean,
+    val reason: BlockReason,
+    val blockedPackageName: String? = null,
+    val ruleMode: AppRuleMode? = null,
+    val limitMinutes: Int? = null,
+    val usedMillisToday: Long = 0L,
+)
 
 /**
  * Pure package-allowlist evaluator and Android system permission/foreground helper
@@ -29,17 +48,10 @@ object FocusGuardEvaluator {
     private const val TAG = "FocusGuardEvaluator"
 
     /**
-     * System and safety-critical packages that must ALWAYS remain reachable during an active
-     * focus window: dialer/telecom/incallui (including Samsung variants), emergency dialer,
-     * SystemUI, the "android" system package, Google Play services dialogs, and
-     * DocumentsUI / Photo Picker.
+     * Dialer, telecom, InCallUI, and emergency packages that remain reachable even in
+     * fail-closed auto-time restricted mode and during active focus windows.
      */
-    val ALWAYS_ALLOWED_SYSTEM_PACKAGES: Set<String> = setOf(
-        // SystemUI & Android framework dialogs
-        "com.android.systemui",
-        "android",
-
-        // Dialer / Telecom / InCallUI (AOSP, Google, Samsung, OEM variants)
+    val DIALER_AND_EMERGENCY_PACKAGES: Set<String> = setOf(
         "com.android.dialer",
         "com.google.android.dialer",
         "com.android.server.telecom",
@@ -52,11 +64,21 @@ object FocusGuardEvaluator {
         "com.samsung.android.app.telephonyui",
         "com.sec.android.app.telecom",
         "com.sec.phone",
-
-        // Emergency dialer / safety hub
         "com.android.emergency",
         "com.google.android.apps.safetyhub",
         "com.samsung.android.emergency",
+    )
+
+    /**
+     * System and safety-critical packages that must ALWAYS remain reachable during an active
+     * focus window: dialer/telecom/incallui (including Samsung variants), emergency dialer,
+     * SystemUI, the "android" system package, Google Play services dialogs, and
+     * DocumentsUI / Photo Picker.
+     */
+    val ALWAYS_ALLOWED_SYSTEM_PACKAGES: Set<String> = DIALER_AND_EMERGENCY_PACKAGES + setOf(
+        // SystemUI & Android framework dialogs
+        "com.android.systemui",
+        "android",
 
         // Google Play services dialogs
         "com.google.android.gms",
@@ -70,9 +92,12 @@ object FocusGuardEvaluator {
         "com.android.providers.media",
     )
 
-    private val SETTINGS_AND_RESTRICTED_PACKAGES = setOf(
+    private val SETTINGS_PACKAGES = setOf(
         "com.android.settings",
         "com.samsung.android.settings",
+    )
+
+    private val SETTINGS_AND_RESTRICTED_PACKAGES = SETTINGS_PACKAGES + setOf(
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
         "com.samsung.android.permissioncontroller",
@@ -85,6 +110,11 @@ object FocusGuardEvaluator {
         "com.vivo.permissionmanager",
     )
 
+    fun isSettingsPackage(packageName: String): Boolean {
+        val lower = packageName.lowercase(Locale.US)
+        return lower in SETTINGS_PACKAGES || lower.endsWith(".settings")
+    }
+
     fun isSettingsOrRestrictedSystemPackage(packageName: String): Boolean {
         val lower = packageName.lowercase(Locale.US)
         if (lower in SETTINGS_AND_RESTRICTED_PACKAGES) return true
@@ -93,12 +123,129 @@ object FocusGuardEvaluator {
             lower.endsWith(".packageinstaller")
     }
 
+    fun isFailClosedAutoTimeAllowedPackage(
+        packageName: String,
+        ownPackageName: String,
+        dialerAndEmergencyPackages: Set<String> = emptySet(),
+    ): Boolean {
+        if (packageName == ownPackageName) return true
+        if (isSettingsPackage(packageName)) return true
+        if (packageName == "com.android.systemui") return true
+        if (packageName in DIALER_AND_EMERGENCY_PACKAGES) return true
+        if (packageName in dialerAndEmergencyPackages) return true
+        return false
+    }
+
     /**
-     * Returns true if [packageName] must be immediately kicked back to the Vesper Focus lock screen.
-     * Always blocks Settings, PermissionController, and PackageInstaller. Always allows Vesper
-     * Focus itself, essential system packages (dialer/telecom/incallui, emergency dialer,
-     * SystemUI, "android", Play services dialogs, documentsui/photopicker), active keyboards,
-     * and any external app explicitly enabled in the Rules tab.
+     * Evaluates whether [packageName] must be kicked back, returning both the boolean decision
+     * and the exact [BlockReason]:
+     *
+     * 1. **Fail-closed on AUTO_TIME**: if [autoTimeEnabled] is `false`, block EVERY package
+     *    except Android Settings, SystemUI, dialer/emergency packages, and [ownPackageName].
+     * 2. **Per-app rules** ([appRulesByPackage]): if the package has a [AppRuleMode.BLOCKED] rule,
+     *    or a [AppRuleMode.DAILY_LIMIT] rule with `usedToday >= limitMinutes`, block it.
+     * 3. **Active focus window**: if [isFocusActive] and [guardEnabled], block Settings,
+     *    PermissionController, PackageInstaller, and any app outside the allowlist.
+     */
+    fun evaluatePackageBlock(
+        packageName: String?,
+        ownPackageName: String,
+        allowedExternalPackages: Set<String>,
+        activeImePackages: Set<String>,
+        isFocusActive: Boolean,
+        guardEnabled: Boolean,
+        autoTimeEnabled: Boolean = true,
+        dialerAndEmergencyPackages: Set<String> = emptySet(),
+        appRulesByPackage: Map<String, AppRule> = emptyMap(),
+        usedTodayMillisProvider: (String) -> Long = { 0L },
+    ): BlockDecision {
+        if (packageName.isNullOrBlank()) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+        if (packageName == ownPackageName) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+
+        // 1. Fail-closed on automatic date & time: always restricted regardless of focus window
+        if (!autoTimeEnabled) {
+            return if (isFailClosedAutoTimeAllowedPackage(
+                    packageName = packageName,
+                    ownPackageName = ownPackageName,
+                    dialerAndEmergencyPackages = dialerAndEmergencyPackages,
+                )
+            ) {
+                BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+            } else {
+                BlockDecision(
+                    shouldBlock = true,
+                    reason = BlockReason.AUTO_TIME_DISABLED,
+                    blockedPackageName = packageName,
+                )
+            }
+        }
+
+        // 2. Per-app rules (BLOCKED or DAILY_LIMIT reached)
+        val appRule = appRulesByPackage[packageName]
+        if (appRule != null &&
+            guardEnabled &&
+            packageName !in ALWAYS_ALLOWED_SYSTEM_PACKAGES &&
+            packageName !in activeImePackages &&
+            !isSettingsOrRestrictedSystemPackage(packageName)
+        ) {
+            when (appRule.mode) {
+                AppRuleMode.BLOCKED -> {
+                    return BlockDecision(
+                        shouldBlock = true,
+                        reason = BlockReason.APP_RULE_BLOCKED,
+                        blockedPackageName = packageName,
+                        ruleMode = AppRuleMode.BLOCKED,
+                    )
+                }
+                AppRuleMode.DAILY_LIMIT -> {
+                    val usedMillis = usedTodayMillisProvider(packageName)
+                    if (AppRulePolicyEngine.isDailyLimitReached(usedMillis, appRule.limitMinutes)) {
+                        return BlockDecision(
+                            shouldBlock = true,
+                            reason = BlockReason.APP_RULE_DAILY_LIMIT_REACHED,
+                            blockedPackageName = packageName,
+                            ruleMode = AppRuleMode.DAILY_LIMIT,
+                            limitMinutes = appRule.limitMinutes,
+                            usedMillisToday = usedMillis,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Active focus window allowlist enforcement
+        if (!isFocusActive || !guardEnabled) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+        if (isSettingsOrRestrictedSystemPackage(packageName)) {
+            return BlockDecision(
+                shouldBlock = true,
+                reason = BlockReason.FOCUS_SESSION,
+                blockedPackageName = packageName,
+            )
+        }
+        if (packageName in ALWAYS_ALLOWED_SYSTEM_PACKAGES) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+        if (packageName in activeImePackages) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+        if (packageName in allowedExternalPackages) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+        return BlockDecision(
+            shouldBlock = true,
+            reason = BlockReason.FOCUS_SESSION,
+            blockedPackageName = packageName,
+        )
+    }
+
+    /**
+     * Returns true if [packageName] must be immediately kicked back to Vesper Focus.
      */
     fun shouldBlockPackage(
         packageName: String?,
@@ -107,14 +254,38 @@ object FocusGuardEvaluator {
         activeImePackages: Set<String>,
         isFocusActive: Boolean,
         guardEnabled: Boolean,
-    ): Boolean {
-        if (!isFocusActive || !guardEnabled || packageName.isNullOrBlank()) return false
-        if (packageName == ownPackageName) return false
-        if (isSettingsOrRestrictedSystemPackage(packageName)) return true
-        if (packageName in ALWAYS_ALLOWED_SYSTEM_PACKAGES) return false
-        if (packageName in activeImePackages) return false
-        if (packageName in allowedExternalPackages) return false
-        return true
+        autoTimeEnabled: Boolean = true,
+        dialerAndEmergencyPackages: Set<String> = emptySet(),
+        appRulesByPackage: Map<String, AppRule> = emptyMap(),
+        usedTodayMillisProvider: (String) -> Long = { 0L },
+    ): Boolean = evaluatePackageBlock(
+        packageName = packageName,
+        ownPackageName = ownPackageName,
+        allowedExternalPackages = allowedExternalPackages,
+        activeImePackages = activeImePackages,
+        isFocusActive = isFocusActive,
+        guardEnabled = guardEnabled,
+        autoTimeEnabled = autoTimeEnabled,
+        dialerAndEmergencyPackages = dialerAndEmergencyPackages,
+        appRulesByPackage = appRulesByPackage,
+        usedTodayMillisProvider = usedTodayMillisProvider,
+    ).shouldBlock
+
+    @Suppress("DEPRECATION")
+    fun resolveDialerAndEmergencyPackages(context: Context): Set<String> {
+        val pm = context.packageManager
+        val ownPackage = context.packageName
+        val resolved = linkedSetOf<String>()
+        val coreSystemIntents = listOf(
+            Intent(Intent.ACTION_DIAL),
+            Intent("com.android.phone.EmergencyDialer.DIAL"),
+        )
+        coreSystemIntents.forEach { intent ->
+            resolveDefaultOrSystemPackage(pm, intent, ownPackage)?.let { pkg ->
+                resolved.add(pkg)
+            }
+        }
+        return resolved
     }
 
     /**
@@ -132,15 +303,7 @@ object FocusGuardEvaluator {
         val resolvedPackages = linkedSetOf<String>()
 
         // Always resolve default dialer and emergency dialer handlers if present
-        val coreSystemIntents = listOf(
-            Intent(Intent.ACTION_DIAL),
-            Intent("com.android.phone.EmergencyDialer.DIAL"),
-        )
-        coreSystemIntents.forEach { intent ->
-            resolveDefaultOrSystemPackage(pm, intent, ownPackage)?.let { pkg ->
-                resolvedPackages.add(pkg)
-            }
-        }
+        resolvedPackages.addAll(resolveDialerAndEmergencyPackages(context))
 
         // Resolve each user-permitted rule via resolveActivity (default handler or system app only)
         permittedRules

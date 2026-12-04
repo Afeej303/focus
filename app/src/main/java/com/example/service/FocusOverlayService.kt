@@ -68,6 +68,7 @@ import com.example.data.FocusRepository
 import com.example.data.VesperFocusDatabase
 import com.example.ui.components.NeuDepth
 import com.example.ui.components.neuRaised
+import com.example.ui.screens.AutoTimeRestrictedScreen
 import com.example.ui.screens.FocusSessionOverlayScreen
 import com.example.ui.state.VesperUiState
 import com.example.ui.theme.VesperFocusTheme
@@ -261,6 +262,7 @@ class FocusOverlayService : Service() {
                 )
                 val passThroughApp by FocusSessionController.allowedAppPassThrough.collectAsState()
                 val isScreenInteractive by FocusSessionController.isScreenInteractive.collectAsState()
+                val autoTimeEnabled by FocusSessionController.autoTimeEnabled.collectAsState()
 
                 CompositionLocalProvider(
                     LocalOnBackPressedDispatcherOwner provides lifecycleOwner,
@@ -272,6 +274,16 @@ class FocusOverlayService : Service() {
                                 formattedTime = uiState.timer.formattedTime,
                                 onReturnToLock = {
                                     FocusSessionController.exitAllowedAppPassThrough()
+                                },
+                            )
+                        } else if (!autoTimeEnabled) {
+                            AutoTimeRestrictedScreen(
+                                onOpenDateTimeSettings = {
+                                    FocusSessionController.allowSettingsPassThroughForAutoTime(this@FocusOverlayService)
+                                    val intent = Intent(Settings.ACTION_DATE_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { startActivity(intent) }
                                 },
                             )
                         } else {

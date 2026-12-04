@@ -6,10 +6,14 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 
 /**
- * Least-privilege AccessibilityService that observes only window state changes while a
- * Vesper Focus window is active (statelessly verified via [FocusSessionController.isFocusActiveNow]).
- * Never inspects window content (`canRetrieveWindowContent="false"`) or collapses the
- * notification shade; instantly kicks back out of Android Settings or any non-allowed app.
+ * Least-privilege AccessibilityService that observes ONLY window state changes
+ * (`TYPE_WINDOW_STATE_CHANGED`, `canRetrieveWindowContent="false"`) and never inspects
+ * screen content or collapses the notification shade.
+ *
+ * Enforces:
+ * - Fail-closed restriction when Automatic Date & Time (`Settings.Global.AUTO_TIME`) is off
+ * - Active focus session allowlist enforcement (statelessly checked via [FocusSessionController.isFocusActiveNow])
+ * - Per-app BLOCKED and DAILY_LIMIT rules (with single-shot delayed limit check, zero polling)
  */
 class FocusGuardAccessibilityService : AccessibilityService() {
 
@@ -18,6 +22,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isRunning = true
+        activeInstance = this
         FocusSessionController.onProcessStart(applicationContext)
         FocusSessionController.onAccessibilityGuardStateChanged(applicationContext, running = true)
         FocusSessionController.refreshGuardPermissions(applicationContext)
@@ -27,13 +32,12 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         if (event == null) return
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
-        // Statelessly check the clock against all persisted/scheduled/prayer windows on every event
-        if (!FocusSessionController.isFocusActiveNow(applicationContext)) {
-            return
-        }
-
-        val packageName = event.packageName?.toString() ?: return
-        if (!FocusSessionController.shouldBlockForegroundPackage(applicationContext, packageName)) {
+        val packageName = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
+        val decision = FocusSessionController.onAccessibilityWindowStateChanged(
+            context = applicationContext,
+            packageName = packageName,
+        )
+        if (!decision.shouldBlock) {
             return
         }
 
@@ -43,9 +47,9 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         }
         lastKickbackElapsedMs = now
 
-        // Exit Settings or the blocked app immediately and restore full-screen focus lock
+        // Exit Settings or the blocked app immediately using the unified kickback
         performGlobalAction(GLOBAL_ACTION_BACK)
-        FocusSessionController.enforceReturnToLock(applicationContext)
+        FocusSessionController.enforceBlockDecision(applicationContext, decision)
     }
 
     override fun onInterrupt() {
@@ -54,6 +58,9 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         isRunning = false
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         FocusSessionController.onAccessibilityGuardStateChanged(applicationContext, running = false)
         FocusSessionController.refreshGuardPermissions(applicationContext)
         return super.onUnbind(intent)
@@ -61,6 +68,9 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         isRunning = false
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         FocusSessionController.onAccessibilityGuardStateChanged(applicationContext, running = false)
         FocusSessionController.refreshGuardPermissions(applicationContext)
         super.onDestroy()
@@ -72,5 +82,17 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        private var activeInstance: FocusGuardAccessibilityService? = null
+
+        /**
+         * Performs `GLOBAL_ACTION_BACK` when a single-shot daily limit check expires while a
+         * limited app is in the foreground, using the exact same kickback as instant blocking.
+         */
+        fun requestBackAction(): Boolean {
+            val service = activeInstance ?: return false
+            return runCatching { service.performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
+        }
     }
 }

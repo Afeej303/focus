@@ -141,4 +141,56 @@
     <string name="rules_auto_time_warning">Guard not armed: enable Automatic date &amp; time in system settings</string>
     <string name="overlay_auto_time_warning_title">Guard not armed</string>
     <string name="overlay_auto_time_warning_desc">Automatic date &amp; time is off — enable it in Date &amp; Time settings</string>
+
+    <!-- Fail-Closed Auto Time Screen -->
+    <string name="auto_time_restricted_badge">Restricted state · Fail-closed</string>
+    <string name="auto_time_restricted_title">Automatic date &amp; time must be on</string>
+    <string name="auto_time_restricted_body">Automatic date and time is currently turned off. Vesper Focus requires network time so focus windows, daily app limits, and 24-hour rule delays remain accurate.</string>
+    <string name="auto_time_restricted_allowed_note">Only Android Settings, SystemUI, Phone, Emergency Calls, and Vesper Focus are available until Automatic date &amp; time is enabled.</string>
+    <string name="auto_time_open_settings_cta">Open Date &amp; Time Settings</string>
+
+    <!-- Per-App Blocking & Daily Limits -->
+    <string name="app_rules_title">App blocks &amp; daily limits</string>
+    <string name="app_rules_subtitle">Block distracting apps or cap daily usage</string>
+    <string name="app_rules_back_cd">Back to rules</string>
+    <string name="rules_app_rules_manage_cta">Manage</string>
+    <string name="rules_app_rules_summary_empty">Block installed apps or set daily time limits</string>
+    <string name="rules_app_rules_summary_active">%1$d app rule(s) active</string>
+    <string name="rules_app_rules_summary_with_pending">%1$d active · %2$d pending 24h change(s)</string>
+    <string name="app_rules_usage_access_note">Required to compute today\'s foreground time from Usage Access</string>
+    <string name="app_rules_accessibility_note">Required for instant kickback on blocked and daily-limited apps</string>
+    <string name="app_rules_pending_section">Pending changes (24h delay)</string>
+    <string name="app_rules_pending_count">%1$d scheduled</string>
+    <string name="app_rules_pending_removing">Removing restriction</string>
+    <string name="app_rules_pending_daily_limit">Switching to %1$dm daily limit</string>
+    <string name="app_rules_pending_effective_in">Takes effect in %1$s</string>
+    <string name="app_rules_row_pending_pill">Pending change in %1$s</string>
+    <string name="app_rules_cancel_pending">Cancel</string>
+    <string name="app_rules_search_hint">Search installed apps…</string>
+    <string name="app_rules_filter_all">All (%1$d)</string>
+    <string name="app_rules_filter_active">Rules (%1$d)</string>
+    <string name="app_rules_filter_pending">Pending (%1$d)</string>
+    <string name="app_rules_empty_state">No matching installed apps found.</string>
+    <string name="app_rules_mode_none">No rule</string>
+    <string name="app_rules_mode_blocked">Blocked</string>
+    <string name="app_rules_mode_daily_limit">Daily limit</string>
+    <string name="app_rules_daily_limit_label">Daily limit</string>
+    <string name="app_rules_daily_limit_badge">Daily limit · %1$dm</string>
+    <string name="app_rules_daily_limit_used_badge">Daily limit · %2$dm / %1$dm today</string>
+    <string name="app_rules_set_cta">Set</string>
+    <string name="app_rules_edit_cta">Edit</string>
+    <string name="app_rules_decrease_limit_cd">Decrease daily limit</string>
+    <string name="app_rules_increase_limit_cd">Increase daily limit</string>
+    <string name="app_rules_tightening_immediate_notice">Tightening applies immediately.</string>
+    <string name="app_rules_tightening_cancels_pending">Applies immediately and cancels the pending change (%1$s left).</string>
+    <string name="app_rules_loosening_delay_notice">Loosening takes effect after 24 hours. The current restriction remains active until then.</string>
+    <string name="app_rules_apply_now_cta">Apply now</string>
+    <string name="app_rules_schedule_24h_cta">Schedule (24h)</string>
+
+    <!-- App Rule Block Screen (no extend or snooze) -->
+    <string name="app_block_blocked_badge">App blocked</string>
+    <string name="app_block_daily_limit_badge">Daily limit reached</string>
+    <string name="app_block_blocked_body">This app is blocked by your Vesper Focus app rules.</string>
+    <string name="app_block_daily_limit_body">You have used %1$dm of your %2$dm daily allowance today. Access resets at midnight.</string>
+    <string name="app_block_return_cta">Return to Vesper Focus</string>
 </resources>

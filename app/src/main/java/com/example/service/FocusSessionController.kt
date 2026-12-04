@@ -4,10 +4,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -16,10 +19,13 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.data.AllowedAppRuleEntity
+import com.example.data.AppRule
+import com.example.data.AppRuleMode
 import com.example.data.FocusPreferences
 import com.example.data.FocusPreferencesStore
 import com.example.data.FocusRepository
 import com.example.data.FocusScheduleEntity
+import com.example.data.PendingAppRuleChange
 import com.example.data.VesperFocusDatabase
 import com.example.prayer.PrayerSettings
 import com.example.ui.state.ActiveTimerState
@@ -57,6 +63,14 @@ import kotlin.random.Random
  *   window-end alarms, and polling UsageStats only when Accessibility Guard is not running
  *   and the screen is interactive.
  */
+data class AppBlockNotice(
+    val packageName: String,
+    val appName: String,
+    val mode: AppRuleMode,
+    val limitMinutes: Int?,
+    val usedMillisToday: Long,
+)
+
 object FocusSessionController {
 
     private const val TAG = "FocusSessionController"
@@ -110,6 +124,10 @@ object FocusSessionController {
     private val _allowedAppPassThrough = MutableStateFlow<String?>(null)
     val allowedAppPassThrough: StateFlow<String?> = _allowedAppPassThrough.asStateFlow()
 
+    /** Non-null when the user was just kicked back from a BLOCKED or DAILY_LIMIT-exceeded app. */
+    private val _appBlockNotice = MutableStateFlow<AppBlockNotice?>(null)
+    val appBlockNotice: StateFlow<AppBlockNotice?> = _appBlockNotice.asStateFlow()
+
     @Volatile
     private var mirrorLoaded: Boolean = false
 
@@ -121,6 +139,9 @@ object FocusSessionController {
 
     @Volatile
     private var observersStarted: Boolean = false
+
+    @Volatile
+    private var autoTimeObserverRegistered: Boolean = false
 
     @Volatile
     private var manualWindowSnapshot: PersistedManualWindow = PersistedManualWindow()
@@ -147,7 +168,19 @@ object FocusSessionController {
     private var allowedExternalPackagesCache: Set<String> = emptySet()
 
     @Volatile
+    private var dialerAndEmergencyPackagesCache: Set<String> = emptySet()
+
+    @Volatile
     private var activeImePackagesCache: Set<String> = emptySet()
+
+    @Volatile
+    private var appRulesSnapshot: Map<String, AppRule> = emptyMap()
+
+    @Volatile
+    private var pendingAppRuleChangesSnapshot: List<PendingAppRuleChange> = emptyList()
+
+    @Volatile
+    private var trackedLimitedPackage: String? = null
 
     @Volatile
     private var lastEnforceElapsedMs: Long = 0L
@@ -161,6 +194,7 @@ object FocusSessionController {
     private var screenStateReceiver: BroadcastReceiver? = null
     private var uiRefreshJob: Job? = null
     private var usageGuardJob: Job? = null
+    private var dailyLimitCheckJob: Job? = null
     private var audioJob: Job? = null
 
     /**
@@ -172,6 +206,7 @@ object FocusSessionController {
         val appContext = context.applicationContext
         _isScreenInteractive.value = readScreenInteractive(appContext)
         refreshGuardPermissionsOnly(appContext)
+        registerAutoTimeObserverIfNeeded(appContext)
         ensureMirrorLoaded(appContext)
         hydrateSnapshotsAsync(appContext)
         syncEnforcementFromClock(appContext)
@@ -207,6 +242,28 @@ object FocusSessionController {
         ensureMirrorLoaded(appContext)
         val id = pinnedTimeZoneIdSnapshot.ifBlank { preferencesSnapshot.pinnedTimeZoneId }
         return FocusWindowEngine.resolvePinnedTimeZone(id)
+    }
+
+    /**
+     * Returns the current anchor-corrected effective clock timestamp so daily usage windows
+     * and 24-hour loosening delays cannot be shifted by wall-clock tampering.
+     */
+    fun getEffectiveNowMillis(context: Context): Long {
+        return evaluateFocusWindowNow(context.applicationContext).clock.effectiveNowMillis
+    }
+
+    fun clearAppBlockNotice() {
+        _appBlockNotice.value = null
+    }
+
+    /**
+     * Allows Android Date & Time Settings to be viewed when Automatic Date & Time is off,
+     * even if a full-screen focus overlay is currently attached.
+     */
+    fun allowSettingsPassThroughForAutoTime(context: Context) {
+        if (!FocusGuardEvaluator.isAutoTimeEnabled(context.applicationContext)) {
+            _allowedAppPassThrough.value = "Date & Time Settings"
+        }
     }
 
     /**
@@ -419,7 +476,9 @@ object FocusSessionController {
             }
             return true
         } else {
-            unregisterScreenStateReceiver(appContext)
+            if (dailyLimitCheckJob?.isActive != true) {
+                unregisterScreenStateReceiver(appContext)
+            }
             stopUiRefreshLoop()
             stopUsageAccessGuard()
             _allowedAppPassThrough.value = null
@@ -489,6 +548,7 @@ object FocusSessionController {
         _accessibilityGuardEnabled.value = FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
         _usageAccessGranted.value = FocusGuardEvaluator.isUsageAccessGranted(appContext)
         _autoTimeEnabled.value = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
+        dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
     }
 
@@ -500,6 +560,7 @@ object FocusSessionController {
             val prefs = repo.preferences.first()
             preferencesSnapshot = prefs
             antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
+            dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
             allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, permittedRules)
             activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
         }
@@ -510,38 +571,207 @@ object FocusSessionController {
     }
 
     /**
-     * Stateless foreground-package check called on every accessibility event and UsageStats poll.
-     * Calls [isFocusActiveNow] directly rather than trusting in-memory timer state.
+     * Evaluates a foreground package transition from [FocusGuardAccessibilityService]
+     * (`TYPE_WINDOW_STATE_CHANGED`, zero screen content reading):
+     * 1. Checks fail-closed AUTO_TIME live.
+     * 2. Applies any due 24-hour loosening changes using the anchor-corrected clock.
+     * 3. Checks active focus window + per-app BLOCKED / DAILY_LIMIT rules.
+     * 4. If allowed and the app has a DAILY_LIMIT, computes remaining time ONCE and schedules
+     *    a single delayed check (zero continuous polling), cancelling it if the user leaves
+     *    the app or turns the screen off.
      */
-    fun shouldBlockForegroundPackage(context: Context, packageName: String?): Boolean {
+    fun onAccessibilityWindowStateChanged(
+        context: Context,
+        packageName: String?,
+    ): BlockDecision {
         val appContext = context.applicationContext
-        val activeNow = isFocusActiveNow(appContext)
-        if (!activeNow) return false
-        return FocusGuardEvaluator.shouldBlockPackage(
+        if (packageName.isNullOrBlank()) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+
+        val autoTimeOn = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
+        _autoTimeEnabled.value = autoTimeOn
+
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val effectiveNow = evaluation.clock.effectiveNowMillis
+        val nowWall = System.currentTimeMillis()
+        val pinnedTz = getPinnedTimeZone(appContext)
+
+        applyDuePendingRulesInMemoryAndPersist(appContext, effectiveNow)
+
+        var cachedUsedForPackage: Long? = null
+        val decision = FocusGuardEvaluator.evaluatePackageBlock(
             packageName = packageName,
             ownPackageName = appContext.packageName,
             allowedExternalPackages = allowedExternalPackagesCache,
             activeImePackages = activeImePackagesCache,
-            isFocusActive = true,
+            isFocusActive = evaluation.isActive,
             guardEnabled = antiBypassGuardEnabledCache,
+            autoTimeEnabled = autoTimeOn,
+            dialerAndEmergencyPackages = dialerAndEmergencyPackagesCache,
+            appRulesByPackage = appRulesSnapshot,
+            usedTodayMillisProvider = { pkg ->
+                val used = InstalledLauncherAppsLoader.computeUsedTodayMillis(
+                    context = appContext,
+                    targetPackage = pkg,
+                    effectiveNowMillis = effectiveNow,
+                    nowWallMillis = nowWall,
+                    pinnedTimeZone = pinnedTz,
+                )
+                cachedUsedForPackage = used
+                used
+            },
+        )
+
+        if (decision.shouldBlock) {
+            cancelDailyLimitCheck(appContext)
+            return decision
+        }
+
+        // Single-shot delayed check for DAILY_LIMIT apps (never continuous polling)
+        val rule = appRulesSnapshot[packageName]
+        if (autoTimeOn && antiBypassGuardEnabledCache && rule != null && rule.mode == AppRuleMode.DAILY_LIMIT) {
+            val usedToday = cachedUsedForPackage ?: InstalledLauncherAppsLoader.computeUsedTodayMillis(
+                context = appContext,
+                targetPackage = packageName,
+                effectiveNowMillis = effectiveNow,
+                nowWallMillis = nowWall,
+                pinnedTimeZone = pinnedTz,
+            )
+            val remainingMillis = AppRulePolicyEngine.remainingDailyLimitMillis(usedToday, rule.limitMinutes)
+            if (remainingMillis <= 0L) {
+                cancelDailyLimitCheck(appContext)
+                return BlockDecision(
+                    shouldBlock = true,
+                    reason = BlockReason.APP_RULE_DAILY_LIMIT_REACHED,
+                    blockedPackageName = packageName,
+                    ruleMode = AppRuleMode.DAILY_LIMIT,
+                    limitMinutes = rule.limitMinutes,
+                    usedMillisToday = usedToday,
+                )
+            }
+            scheduleSingleDailyLimitCheck(
+                appContext = appContext,
+                packageName = packageName,
+                remainingMillis = remainingMillis,
+            )
+        } else if (packageName != appContext.packageName &&
+            packageName != "com.android.systemui" &&
+            packageName !in activeImePackagesCache
+        ) {
+            // User switched away from the limited app -> cancel pending check immediately
+            cancelDailyLimitCheck(appContext)
+        }
+
+        return decision
+    }
+
+    /**
+     * Stateless foreground-package check called on UsageStats fallback polls.
+     */
+    fun shouldBlockForegroundPackage(context: Context, packageName: String?): Boolean {
+        return evaluateForegroundBlockDecision(context, packageName).shouldBlock
+    }
+
+    private fun evaluateForegroundBlockDecision(
+        context: Context,
+        packageName: String?,
+    ): BlockDecision {
+        val appContext = context.applicationContext
+        val autoTimeOn = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
+        _autoTimeEnabled.value = autoTimeOn
+
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val effectiveNow = evaluation.clock.effectiveNowMillis
+        val nowWall = System.currentTimeMillis()
+        val pinnedTz = getPinnedTimeZone(appContext)
+
+        applyDuePendingRulesInMemoryAndPersist(appContext, effectiveNow)
+
+        return FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = packageName,
+            ownPackageName = appContext.packageName,
+            allowedExternalPackages = allowedExternalPackagesCache,
+            activeImePackages = activeImePackagesCache,
+            isFocusActive = evaluation.isActive,
+            guardEnabled = antiBypassGuardEnabledCache,
+            autoTimeEnabled = autoTimeOn,
+            dialerAndEmergencyPackages = dialerAndEmergencyPackagesCache,
+            appRulesByPackage = appRulesSnapshot,
+            usedTodayMillisProvider = { pkg ->
+                InstalledLauncherAppsLoader.computeUsedTodayMillis(
+                    context = appContext,
+                    targetPackage = pkg,
+                    effectiveNowMillis = effectiveNow,
+                    nowWallMillis = nowWall,
+                    pinnedTimeZone = pinnedTz,
+                )
+            },
         )
     }
 
-    fun enforceReturnToLock(context: Context) {
+    /**
+     * Unified kickback handler for fail-closed auto-time restriction, active focus sessions,
+     * and per-app BLOCKED / DAILY_LIMIT blocks.
+     */
+    fun enforceBlockDecision(context: Context, decision: BlockDecision) {
         val appContext = context.applicationContext
-        if (!antiBypassGuardEnabledCache || !isFocusActiveNow(appContext)) return
+        if (!decision.shouldBlock) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastEnforceElapsedMs < ENFORCE_COOLDOWN_MS) return
         lastEnforceElapsedMs = now
 
-        _allowedAppPassThrough.value = null
-
-        val hasOverlay = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
-        _overlayPermissionGranted.value = hasOverlay
-        if (hasOverlay && !FocusOverlayService.isRunning) {
-            FocusOverlayService.startOrUpdate(appContext)
+        when (decision.reason) {
+            BlockReason.AUTO_TIME_DISABLED -> {
+                _allowedAppPassThrough.value = null
+                _appBlockNotice.value = null
+                launchMainActivityToFront(appContext)
+            }
+            BlockReason.FOCUS_SESSION -> {
+                _allowedAppPassThrough.value = null
+                val hasOverlay = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
+                _overlayPermissionGranted.value = hasOverlay
+                if (hasOverlay && !FocusOverlayService.isRunning) {
+                    FocusOverlayService.startOrUpdate(appContext)
+                }
+                launchMainActivityToFront(appContext)
+            }
+            BlockReason.APP_RULE_BLOCKED,
+            BlockReason.APP_RULE_DAILY_LIMIT_REACHED -> {
+                val pkg = decision.blockedPackageName.orEmpty()
+                val label = InstalledLauncherAppsLoader.resolveAppLabel(appContext, pkg)
+                _appBlockNotice.value = AppBlockNotice(
+                    packageName = pkg,
+                    appName = label,
+                    mode = decision.ruleMode ?: AppRuleMode.BLOCKED,
+                    limitMinutes = decision.limitMinutes,
+                    usedMillisToday = decision.usedMillisToday,
+                )
+                launchMainActivityToFront(appContext)
+            }
+            BlockReason.NONE -> Unit
         }
+    }
 
+    fun enforceReturnToLock(context: Context) {
+        val appContext = context.applicationContext
+        val autoTimeOn = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
+        _autoTimeEnabled.value = autoTimeOn
+        if (!autoTimeOn) {
+            enforceBlockDecision(
+                appContext,
+                BlockDecision(shouldBlock = true, reason = BlockReason.AUTO_TIME_DISABLED),
+            )
+            return
+        }
+        if (!antiBypassGuardEnabledCache || !isFocusActiveNow(appContext)) return
+        enforceBlockDecision(
+            appContext,
+            BlockDecision(shouldBlock = true, reason = BlockReason.FOCUS_SESSION),
+        )
+    }
+
+    private fun launchMainActivityToFront(appContext: Context) {
         val lockIntent = Intent(appContext, MainActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -833,8 +1063,9 @@ object FocusSessionController {
                 if (!hasUsage) continue
 
                 val fgPackage = FocusGuardEvaluator.queryRecentForegroundPackage(appContext)
-                if (shouldBlockForegroundPackage(appContext, fgPackage)) {
-                    enforceReturnToLock(appContext)
+                val decision = evaluateForegroundBlockDecision(appContext, fgPackage)
+                if (decision.shouldBlock) {
+                    enforceBlockDecision(appContext, decision)
                 }
             }
         }
@@ -843,6 +1074,135 @@ object FocusSessionController {
     private fun stopUsageAccessGuard() {
         usageGuardJob?.cancel()
         usageGuardJob = null
+    }
+
+    /**
+     * Schedules ONE single delayed check for the exact remaining time on a [AppRuleMode.DAILY_LIMIT]
+     * app that just entered the foreground. Zero continuous polling; cancelled immediately when
+     * the app leaves foreground or the screen turns off.
+     */
+    private fun scheduleSingleDailyLimitCheck(
+        appContext: Context,
+        packageName: String,
+        remainingMillis: Long,
+    ) {
+        synchronized(stateLock) {
+            if (trackedLimitedPackage == packageName && dailyLimitCheckJob?.isActive == true) {
+                return
+            }
+            dailyLimitCheckJob?.cancel()
+            trackedLimitedPackage = packageName
+        }
+
+        registerScreenStateReceiverIfNeeded(appContext)
+        val delayMs = remainingMillis.coerceAtLeast(500L)
+
+        dailyLimitCheckJob = scope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            if (!isActive || !_isScreenInteractive.value) return@launch
+            if (trackedLimitedPackage != packageName) return@launch
+
+            val decision = evaluateForegroundBlockDecision(appContext, packageName)
+            if (decision.shouldBlock) {
+                cancelDailyLimitCheck(appContext)
+                FocusGuardAccessibilityService.requestBackAction()
+                enforceBlockDecision(appContext, decision)
+            } else {
+                // If minor clock/event skew left a few seconds, schedule one final exact check
+                val rule = appRulesSnapshot[packageName]
+                if (rule != null && rule.mode == AppRuleMode.DAILY_LIMIT && _isScreenInteractive.value) {
+                    val eval = evaluateFocusWindowNow(appContext)
+                    val usedNow = InstalledLauncherAppsLoader.computeUsedTodayMillis(
+                        context = appContext,
+                        targetPackage = packageName,
+                        effectiveNowMillis = eval.clock.effectiveNowMillis,
+                        nowWallMillis = System.currentTimeMillis(),
+                        pinnedTimeZone = getPinnedTimeZone(appContext),
+                    )
+                    val nextRemaining = AppRulePolicyEngine.remainingDailyLimitMillis(usedNow, rule.limitMinutes)
+                    synchronized(stateLock) {
+                        dailyLimitCheckJob = null
+                        trackedLimitedPackage = null
+                    }
+                    if (nextRemaining <= 0L) {
+                        FocusGuardAccessibilityService.requestBackAction()
+                        enforceBlockDecision(
+                            appContext,
+                            BlockDecision(
+                                shouldBlock = true,
+                                reason = BlockReason.APP_RULE_DAILY_LIMIT_REACHED,
+                                blockedPackageName = packageName,
+                                ruleMode = AppRuleMode.DAILY_LIMIT,
+                                limitMinutes = rule.limitMinutes,
+                                usedMillisToday = usedNow,
+                            ),
+                        )
+                    } else {
+                        scheduleSingleDailyLimitCheck(appContext, packageName, nextRemaining)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelDailyLimitCheck(appContext: Context) {
+        synchronized(stateLock) {
+            dailyLimitCheckJob?.cancel()
+            dailyLimitCheckJob = null
+            trackedLimitedPackage = null
+        }
+        if (!_timerState.value.isActive) {
+            unregisterScreenStateReceiver(appContext)
+        }
+    }
+
+    private fun applyDuePendingRulesInMemoryAndPersist(
+        appContext: Context,
+        effectiveNowMillis: Long,
+    ) {
+        val pending = pendingAppRuleChangesSnapshot
+        if (pending.isEmpty()) return
+        val hasDue = pending.any { effectiveNowMillis >= it.effectiveAtMillis }
+        if (!hasDue) return
+
+        val result = AppRulePolicyEngine.applyDuePendingChanges(
+            currentRules = appRulesSnapshot.values.toList(),
+            pendingChanges = pending,
+            effectiveNowMillis = effectiveNowMillis,
+        )
+        if (result.appliedChanges.isNotEmpty()) {
+            appRulesSnapshot = result.rules.associateBy { it.packageName }
+            pendingAppRuleChangesSnapshot = result.remainingPending
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    repository(appContext).applyDuePendingAppRuleChanges(effectiveNowMillis)
+                }
+            }
+        }
+    }
+
+    private fun registerAutoTimeObserverIfNeeded(appContext: Context) {
+        if (autoTimeObserverRegistered) return
+        synchronized(stateLock) {
+            if (autoTimeObserverRegistered) return
+            autoTimeObserverRegistered = true
+        }
+        runCatching {
+            val uri = Settings.Global.getUriFor(Settings.Global.AUTO_TIME) ?: return
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    val autoTimeOn = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
+                    _autoTimeEnabled.value = autoTimeOn
+                    if (autoTimeOn) {
+                        if (_allowedAppPassThrough.value == "Date & Time Settings") {
+                            _allowedAppPassThrough.value = null
+                        }
+                        syncEnforcementFromClock(appContext)
+                    }
+                }
+            }
+            appContext.contentResolver.registerContentObserver(uri, false, observer)
+        }
     }
 
     private fun registerScreenStateReceiverIfNeeded(appContext: Context) {
@@ -855,10 +1215,30 @@ object FocusSessionController {
                             _isScreenInteractive.value = false
                             stopUiRefreshLoop()
                             stopUsageAccessGuard()
+                            // Cancel pending single-shot daily limit check while screen is off
+                            synchronized(stateLock) {
+                                dailyLimitCheckJob?.cancel()
+                                dailyLimitCheckJob = null
+                            }
                         }
                         Intent.ACTION_SCREEN_ON -> {
                             _isScreenInteractive.value = true
                             syncEnforcementFromClock(appContext)
+                            val resumePkg = trackedLimitedPackage
+                            if (resumePkg != null) {
+                                scope.launch(Dispatchers.IO) {
+                                    val fg = FocusGuardEvaluator.queryRecentForegroundPackage(appContext)
+                                    if (fg == resumePkg) {
+                                        val decision = onAccessibilityWindowStateChanged(appContext, resumePkg)
+                                        if (decision.shouldBlock) {
+                                            FocusGuardAccessibilityService.requestBackAction()
+                                            enforceBlockDecision(appContext, decision)
+                                        }
+                                    } else {
+                                        cancelDailyLimitCheck(appContext)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1004,6 +1384,8 @@ object FocusSessionController {
         val schedules = repo.schedules.first()
         val prayerSettings = repo.prayerSettings.first()
         val permittedRules = repo.permittedAppRules.first()
+        val packageRules = repo.packageRules.first()
+        val pendingChanges = repo.pendingAppRuleChanges.first()
 
         // Prefer the freshest monotonic anchor between mirror and DataStore so a crash
         // before async DataStore flush never loses the anchor.
@@ -1026,11 +1408,21 @@ object FocusSessionController {
         schedulesSnapshot = schedules
         prayerSettingsSnapshot = prayerSettings
         antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
+        dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
         allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, permittedRules)
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
+        appRulesSnapshot = packageRules.associateBy { it.packageName }
+        pendingAppRuleChangesSnapshot = pendingChanges
         boundaryCache.invalidate()
         snapshotsHydrated = true
         writeMirrorSync(appContext, mergedManual, lastPersistedActiveWindow)
+
+        // Apply any 24-hour loosening changes that became due while the process was stopped
+        val evalAfterLoad = evaluateFocusWindowNow(appContext)
+        if (repo.applyDuePendingAppRuleChanges(evalAfterLoad.clock.effectiveNowMillis)) {
+            appRulesSnapshot = repo.packageRules.first().associateBy { it.packageName }
+            pendingAppRuleChangesSnapshot = repo.pendingAppRuleChanges.first()
+        }
     }
 
     private fun ensureObserversStarted(appContext: Context) {
@@ -1082,6 +1474,16 @@ object FocusSessionController {
         scope.launch(Dispatchers.IO) {
             repo.permittedAppRules.collect { rules ->
                 allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, rules)
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repo.packageRules.collect { rules ->
+                appRulesSnapshot = rules.associateBy { it.packageName }
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repo.pendingAppRuleChanges.collect { pending ->
+                pendingAppRuleChangesSnapshot = pending
             }
         }
     }

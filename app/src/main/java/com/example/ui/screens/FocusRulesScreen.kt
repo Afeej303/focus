@@ -61,6 +61,7 @@ fun FocusRulesScreen(
     onRequestAccessibilityGuard: () -> Unit = {},
     onRequestUsageAccess: () -> Unit = {},
     onRequestAutoTimeSettings: () -> Unit = {},
+    onOpenAppRules: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(
@@ -167,6 +168,14 @@ fun FocusRulesScreen(
                         testTag = "rule_auto_start",
                     )
                 }
+            }
+
+            item(key = "app_blocking_limits_card") {
+                AppBlockingLimitsEntryCard(
+                    activeRuleCount = uiState.packageRules.size,
+                    pendingChangeCount = uiState.pendingAppRuleChanges.size,
+                    onClick = onOpenAppRules,
+                )
             }
 
             item(key = "app_allowlist_header") {
@@ -475,5 +484,78 @@ private fun AppPermissionRuleCard(
             onCheckedChange = onTogglePermitted,
             modifier = Modifier.testTag("rule_app_toggle_${rule.iconKey}"),
         )
+    }
+}
+
+@Composable
+private fun AppBlockingLimitsEntryCard(
+    activeRuleCount: Int,
+    pendingChangeCount: Int,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rules_manage_app_rules_card")
+            .neuRaised(
+                cornerRadius = 20.dp,
+                backgroundColor = VesperSurfaceContainer,
+                depth = NeuDepth.RaisedSmall,
+            )
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.app_rules_title),
+                style = MaterialTheme.typography.bodyMedium,
+                color = VesperOnSurface,
+            )
+            Text(
+                text = when {
+                    pendingChangeCount > 0 -> stringResource(
+                        R.string.rules_app_rules_summary_with_pending,
+                        activeRuleCount,
+                        pendingChangeCount,
+                    )
+                    activeRuleCount > 0 -> stringResource(
+                        R.string.rules_app_rules_summary_active,
+                        activeRuleCount,
+                    )
+                    else -> stringResource(R.string.rules_app_rules_summary_empty)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (pendingChangeCount > 0) VesperPrimary else VesperOnSurfaceVariant,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .testTag("rules_open_app_rules_button")
+                .minimumInteractiveComponentSize()
+                .neuRaised(
+                    cornerRadius = 999.dp,
+                    backgroundColor = VesperPrimary,
+                    depth = NeuDepth.RaisedSmall,
+                )
+                .clip(CircleShape)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.rules_app_rules_manage_cta),
+                style = MaterialTheme.typography.labelSmall,
+                color = VesperOnPrimary,
+            )
+        }
     }
 }

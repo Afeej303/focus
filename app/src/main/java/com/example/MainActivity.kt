@@ -46,6 +46,9 @@ import com.example.service.FocusSessionController
 import com.example.ui.components.PrayerFocusCallbacks
 import com.example.ui.components.VesperBottomDock
 import com.example.ui.navigation.VesperNavRoutes
+import com.example.ui.screens.AppRuleBlockedScreen
+import com.example.ui.screens.AppRulesScreen
+import com.example.ui.screens.AutoTimeRestrictedScreen
 import com.example.ui.screens.CustomTimersScreen
 import com.example.ui.screens.FocusRulesScreen
 import com.example.ui.screens.FocusSessionOverlayScreen
@@ -77,6 +80,9 @@ fun VesperFocusApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val installedLauncherApps by viewModel.installedLauncherApps.collectAsStateWithLifecycle()
+    val usedTodayMillisByPackage by viewModel.usedTodayMillisByPackage.collectAsStateWithLifecycle()
+    val effectiveNowMillis by viewModel.effectiveNowMillis.collectAsStateWithLifecycle()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: VesperNavRoutes.ROUTE_OVERLAY
 
@@ -151,6 +157,33 @@ fun VesperFocusApp(
     }
 
     val isSessionLocked = uiState.timer.isActive
+    val isAutoTimeRestricted = !uiState.hasAutoTimeEnabled
+    val activeBlockNotice = uiState.appBlockNotice
+
+    if (isAutoTimeRestricted) {
+        BackHandler(enabled = true) {}
+        AutoTimeRestrictedScreen(
+            onOpenDateTimeSettings = {
+                FocusSessionController.allowSettingsPassThroughForAutoTime(context)
+                openAutoTimeDateSettings()
+            },
+        )
+        return
+    }
+
+    if (!isSessionLocked && activeBlockNotice != null) {
+        val pendingForBlocked = uiState.pendingAppRuleChanges.firstOrNull {
+            it.packageName == activeBlockNotice.packageName
+        }
+        BackHandler(enabled = true) { viewModel.clearAppBlockNotice() }
+        AppRuleBlockedScreen(
+            notice = activeBlockNotice,
+            pendingChange = pendingForBlocked,
+            effectiveNowMillis = effectiveNowMillis,
+            onReturnToVesper = viewModel::clearAppBlockNotice,
+        )
+        return
+    }
 
     // When a focus timer or schedule activates, immediately force the Overlay screen to the front
     LaunchedEffect(isSessionLocked) {
@@ -177,6 +210,8 @@ fun VesperFocusApp(
         }
     }
 
+    val showBottomDock = !isSessionLocked && currentRoute != VesperNavRoutes.ROUTE_APP_RULES
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -184,7 +219,7 @@ fun VesperFocusApp(
         containerColor = VesperSurface,
         contentWindowInsets = WindowInsets.statusBars,
         bottomBar = {
-            if (!isSessionLocked) {
+            if (showBottomDock) {
                 Box(
                     modifier = Modifier.background(VesperSurface),
                     contentAlignment = Alignment.Center,
@@ -299,6 +334,26 @@ fun VesperFocusApp(
                     onRequestAccessibilityGuard = openAccessibilityGuardSettings,
                     onRequestUsageAccess = openUsageAccessGuardSettings,
                     onRequestAutoTimeSettings = openAutoTimeDateSettings,
+                    onOpenAppRules = {
+                        navController.navigate(VesperNavRoutes.ROUTE_APP_RULES) {
+                            launchSingleTop = true
+                        }
+                    },
+                )
+            }
+
+            composable(VesperNavRoutes.ROUTE_APP_RULES) {
+                AppRulesScreen(
+                    uiState = uiState,
+                    installedApps = installedLauncherApps,
+                    usedTodayMillisByPackage = usedTodayMillisByPackage,
+                    effectiveNowMillis = effectiveNowMillis,
+                    onRefreshInstalledApps = viewModel::refreshInstalledAppsAndUsage,
+                    onRequestRuleChange = viewModel::requestAppRuleChange,
+                    onCancelPendingChange = viewModel::cancelPendingAppRuleChange,
+                    onRequestUsageAccess = openUsageAccessGuardSettings,
+                    onRequestAccessibilityGuard = openAccessibilityGuardSettings,
+                    onBack = { navController.popBackStack() },
                 )
             }
         }

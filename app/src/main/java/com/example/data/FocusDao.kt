@@ -41,4 +41,31 @@ interface FocusDao {
 
     @Update
     suspend fun updateAppRule(rule: AllowedAppRuleEntity)
+
+    @Query("SELECT * FROM app_rules ORDER BY packageName ASC")
+    fun getAllPackageRules(): Flow<List<AppRule>>
+
+    @Query("SELECT * FROM app_rules ORDER BY packageName ASC")
+    suspend fun getAllPackageRulesOnce(): List<AppRule>
+
+    @Query("SELECT * FROM app_rules WHERE packageName = :packageName LIMIT 1")
+    suspend fun getPackageRule(packageName: String): AppRule?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPackageRule(rule: AppRule)
+
+    @Query("DELETE FROM app_rules WHERE packageName = :packageName")
+    suspend fun deletePackageRule(packageName: String)
+
+    @Query("SELECT * FROM pending_app_rule_changes ORDER BY effectiveAtMillis ASC")
+    fun getAllPendingAppRuleChanges(): Flow<List<PendingAppRuleChange>>
+
+    @Query("SELECT * FROM pending_app_rule_changes ORDER BY effectiveAtMillis ASC")
+    suspend fun getAllPendingAppRuleChangesOnce(): List<PendingAppRuleChange>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingAppRuleChange(change: PendingAppRuleChange)
+
+    @Query("DELETE FROM pending_app_rule_changes WHERE packageName = :packageName")
+    suspend fun deletePendingAppRuleChange(packageName: String)
 }

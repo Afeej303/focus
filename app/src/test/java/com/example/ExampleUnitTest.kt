@@ -1,13 +1,20 @@
 package com.example
 
+import com.example.data.AppRule
+import com.example.data.AppRuleMode
 import com.example.data.FocusScheduleEntity
 import com.example.prayer.AdhanPrayerCalculator
 import com.example.prayer.PrayerAsrMadhab
 import com.example.prayer.PrayerCalcMethod
 import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
+import com.example.service.AppRuleChangeResolution
+import com.example.service.AppRulePolicyEngine
+import com.example.service.BlockReason
 import com.example.service.FocusGuardEvaluator
 import com.example.service.FocusScheduleScheduler
+import com.example.service.UsageEventKind
+import com.example.service.UsageEventSample
 import com.example.ui.state.ActiveTimerState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -843,5 +850,296 @@ class ExampleUnitTest {
         assertFalse(afterEnd.isActive)
         assertFalse(afterEnd.fromCache)
         assertEquals(5, cache.recomputationCount)
+    }
+
+    @Test
+    fun focusGuard_failClosedWhenAutoTimeOffBlocksEverythingExceptSettingsSystemUiDialerAndOwnApp() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val allowedDuringFocus = setOf("com.google.android.calendar", "com.example.allowed")
+        val ime = setOf("com.google.android.inputmethod.latin")
+
+        // Allowed in fail-closed AUTO_TIME restricted mode
+        val permitted = listOf(
+            ownPkg,
+            "com.android.settings",
+            "com.samsung.android.settings",
+            "com.android.systemui",
+            "com.android.dialer",
+            "com.google.android.dialer",
+            "com.samsung.android.dialer",
+            "com.android.emergency",
+            "com.android.incallui",
+            "com.android.server.telecom",
+        )
+        permitted.forEach { pkg ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowedDuringFocus,
+                activeImePackages = ime,
+                isFocusActive = false,
+                guardEnabled = true,
+                autoTimeEnabled = false,
+            )
+            assertFalse("Expected $pkg to remain reachable when AUTO_TIME is off", decision.shouldBlock)
+        }
+
+        // Blocked in fail-closed AUTO_TIME restricted mode (even outside focus windows and even if previously allowed)
+        val blocked = listOf(
+            "com.google.android.youtube",
+            "com.instagram.android",
+            "com.google.android.calendar",
+            "com.example.allowed",
+            "com.google.android.apps.nexuslauncher",
+        )
+        blocked.forEach { pkg ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = allowedDuringFocus,
+                activeImePackages = ime,
+                isFocusActive = false,
+                guardEnabled = true,
+                autoTimeEnabled = false,
+            )
+            assertTrue("Expected $pkg to be blocked when AUTO_TIME is off", decision.shouldBlock)
+            assertEquals(BlockReason.AUTO_TIME_DISABLED, decision.reason)
+        }
+    }
+
+    @Test
+    fun appRuleLimitMath_computesForegroundUsageSincePinnedMidnightAndEnforcesDailyLimit() {
+        val pinnedTz = TimeZone.getTimeZone("Asia/Riyadh") // UTC+3
+        val midnight = Calendar.getInstance(pinnedTz).apply {
+            set(2026, Calendar.JULY, 10, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val now = midnight + 14 * 60 * 60_000L // 14:00 local in pinned TZ
+
+        assertEquals(midnight, AppRulePolicyEngine.localMidnightMillis(now, pinnedTz))
+
+        val pkg = "com.instagram.android"
+        val events = listOf(
+            // Yesterday's usage (must be ignored)
+            UsageEventSample(pkg, UsageEventKind.FOREGROUND, midnight - 40 * 60_000L),
+            UsageEventSample(pkg, UsageEventKind.BACKGROUND, midnight - 10 * 60_000L),
+            // Session 1: 09:00 -> 09:10 (10 min)
+            UsageEventSample(pkg, UsageEventKind.FOREGROUND, midnight + 9 * 60 * 60_000L, "MainActivity"),
+            UsageEventSample(pkg, UsageEventKind.BACKGROUND, midnight + (9 * 60 + 10) * 60_000L, "MainActivity"),
+            // Unrelated app (must be ignored)
+            UsageEventSample("com.other.app", UsageEventKind.FOREGROUND, midnight + 10 * 60 * 60_000L),
+            UsageEventSample("com.other.app", UsageEventKind.BACKGROUND, midnight + 11 * 60 * 60_000L),
+            // Session 2: 12:00 -> 12:12 ended by screen off (12 min)
+            UsageEventSample(pkg, UsageEventKind.FOREGROUND, midnight + 12 * 60 * 60_000L, "MainActivity"),
+            UsageEventSample("", UsageEventKind.SCREEN_OFF, midnight + (12 * 60 + 12) * 60_000L),
+            // Session 3: opened at 13:55 and STILL in foreground at 14:00 (5 min)
+            UsageEventSample(pkg, UsageEventKind.FOREGROUND, now - 5 * 60_000L, "FeedActivity"),
+        )
+
+        val usedMillis = AppRulePolicyEngine.computeForegroundUsageMillis(
+            targetPackage = pkg,
+            events = events,
+            midnightMillis = midnight,
+            effectiveNowMillis = now,
+        )
+        assertEquals(27 * 60_000L, usedMillis)
+        assertFalse(AppRulePolicyEngine.isDailyLimitReached(usedMillis, limitMinutes = 30))
+        assertEquals(3 * 60_000L, AppRulePolicyEngine.remainingDailyLimitMillis(usedMillis, limitMinutes = 30))
+
+        val rules = mapOf(
+            pkg to AppRule(packageName = pkg, mode = AppRuleMode.DAILY_LIMIT, limitMinutes = 30),
+            "com.tiktok.app" to AppRule(packageName = "com.tiktok.app", mode = AppRuleMode.BLOCKED, limitMinutes = 0),
+        )
+
+        // Under daily limit -> allowed (3m remaining)
+        val underLimit = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = pkg,
+            ownPackageName = "com.aistudio.vesperfocus.vqtrmn",
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            guardEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = rules,
+            usedTodayMillisProvider = { usedMillis },
+        )
+        assertFalse(underLimit.shouldBlock)
+
+        // 3 more minutes pass (total 30m >= 30m limit) -> blocked!
+        val atLimitMillis = AppRulePolicyEngine.computeForegroundUsageMillis(
+            targetPackage = pkg,
+            events = events,
+            midnightMillis = midnight,
+            effectiveNowMillis = now + 3 * 60_000L,
+        )
+        assertEquals(30 * 60_000L, atLimitMillis)
+        assertTrue(AppRulePolicyEngine.isDailyLimitReached(atLimitMillis, limitMinutes = 30))
+        assertEquals(0L, AppRulePolicyEngine.remainingDailyLimitMillis(atLimitMillis, limitMinutes = 30))
+
+        val atLimit = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = pkg,
+            ownPackageName = "com.aistudio.vesperfocus.vqtrmn",
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            guardEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = rules,
+            usedTodayMillisProvider = { atLimitMillis },
+        )
+        assertTrue(atLimit.shouldBlock)
+        assertEquals(BlockReason.APP_RULE_DAILY_LIMIT_REACHED, atLimit.reason)
+
+        // BLOCKED app is always blocked even with 0 usage and no active focus session
+        val alwaysBlocked = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.tiktok.app",
+            ownPackageName = "com.aistudio.vesperfocus.vqtrmn",
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            guardEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = rules,
+            usedTodayMillisProvider = { 0L },
+        )
+        assertTrue(alwaysBlocked.shouldBlock)
+        assertEquals(BlockReason.APP_RULE_BLOCKED, alwaysBlocked.reason)
+    }
+
+    @Test
+    fun appRuleLimitMath_countsForegroundSessionSpanningLocalMidnight() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val midnight = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.JULY, 10, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val now = midnight + 60 * 60_000L
+
+        val pkg = "com.reddit.frontpage"
+        // First event after midnight is BACKGROUND at 00:18 -> counts 18 min since midnight
+        val events = listOf(
+            UsageEventSample(pkg, UsageEventKind.BACKGROUND, midnight + 18 * 60_000L),
+        )
+        val used = AppRulePolicyEngine.computeForegroundUsageMillis(pkg, events, midnight, now)
+        assertEquals(18 * 60_000L, used)
+    }
+
+    @Test
+    fun appRuleLooseningDelay_tighteningAppliesImmediatelyAndLooseningWaits24Hours() {
+        val t0 = 1_760_000_000_000L
+        val pkg = "com.twitter.android"
+
+        // 1. Adding a new DAILY_LIMIT rule is tightening -> applies immediately
+        val addRes = AppRulePolicyEngine.resolveRuleChange(
+            packageName = pkg,
+            existing = null,
+            proposedMode = AppRuleMode.DAILY_LIMIT,
+            proposedLimitMinutes = 30,
+            effectiveNowMillis = t0,
+        )
+        assertTrue(addRes is AppRuleChangeResolution.ApplyImmediately)
+        val rule30 = (addRes as AppRuleChangeResolution.ApplyImmediately).updatedRule!!
+        assertEquals(AppRuleMode.DAILY_LIMIT, rule30.mode)
+        assertEquals(30, rule30.limitMinutes)
+
+        // 2. Lowering daily limit (30m -> 15m) is tightening -> applies immediately
+        val lowerRes = AppRulePolicyEngine.resolveRuleChange(
+            packageName = pkg,
+            existing = rule30,
+            proposedMode = AppRuleMode.DAILY_LIMIT,
+            proposedLimitMinutes = 15,
+            effectiveNowMillis = t0 + 1_000L,
+        )
+        assertTrue(lowerRes is AppRuleChangeResolution.ApplyImmediately)
+        val rule15 = (lowerRes as AppRuleChangeResolution.ApplyImmediately).updatedRule!!
+        assertEquals(15, rule15.limitMinutes)
+
+        // 3. Switching DAILY_LIMIT -> BLOCKED is tightening -> applies immediately
+        val toBlockedRes = AppRulePolicyEngine.resolveRuleChange(
+            packageName = pkg,
+            existing = rule15,
+            proposedMode = AppRuleMode.BLOCKED,
+            proposedLimitMinutes = null,
+            effectiveNowMillis = t0 + 2_000L,
+        )
+        assertTrue(toBlockedRes is AppRuleChangeResolution.ApplyImmediately)
+        val blockedRule = (toBlockedRes as AppRuleChangeResolution.ApplyImmediately).updatedRule!!
+        assertEquals(AppRuleMode.BLOCKED, blockedRule.mode)
+
+        // 4. Switching BLOCKED -> DAILY_LIMIT (45m) is loosening -> pending 24h change
+        val toDailyRes = AppRulePolicyEngine.resolveRuleChange(
+            packageName = pkg,
+            existing = blockedRule,
+            proposedMode = AppRuleMode.DAILY_LIMIT,
+            proposedLimitMinutes = 45,
+            effectiveNowMillis = t0 + 10_000L,
+        )
+        assertTrue(toDailyRes is AppRuleChangeResolution.SchedulePendingLoosening)
+        val pendingToDaily = (toDailyRes as AppRuleChangeResolution.SchedulePendingLoosening).pendingChange
+        assertFalse(pendingToDaily.isRemoval)
+        assertEquals(AppRuleMode.DAILY_LIMIT, pendingToDaily.targetMode)
+        assertEquals(45, pendingToDaily.targetLimitMinutes)
+        assertEquals(
+            t0 + 10_000L + AppRulePolicyEngine.LOOSENING_DELAY_MILLIS,
+            pendingToDaily.effectiveAtMillis,
+        )
+
+        // Before 24h (23h 59m later): still BLOCKED, pending remains
+        val before24h = AppRulePolicyEngine.applyDuePendingChanges(
+            currentRules = listOf(blockedRule),
+            pendingChanges = listOf(pendingToDaily),
+            effectiveNowMillis = pendingToDaily.effectiveAtMillis - 60_000L,
+        )
+        assertEquals(AppRuleMode.BLOCKED, before24h.rules.single().mode)
+        assertEquals(1, before24h.remainingPending.size)
+        assertTrue(before24h.appliedChanges.isEmpty())
+
+        // At 24h: switches to DAILY_LIMIT 45m and clears pending
+        val at24h = AppRulePolicyEngine.applyDuePendingChanges(
+            currentRules = listOf(blockedRule),
+            pendingChanges = listOf(pendingToDaily),
+            effectiveNowMillis = pendingToDaily.effectiveAtMillis,
+        )
+        val rule45 = at24h.rules.single()
+        assertEquals(AppRuleMode.DAILY_LIMIT, rule45.mode)
+        assertEquals(45, rule45.limitMinutes)
+        assertTrue(at24h.remainingPending.isEmpty())
+        assertEquals(1, at24h.appliedChanges.size)
+
+        // 5. Raising limit (45m -> 90m) is loosening -> pending 24h change
+        val raiseTime = pendingToDaily.effectiveAtMillis + 5_000L
+        val raiseRes = AppRulePolicyEngine.resolveRuleChange(
+            packageName = pkg,
+            existing = rule45,
+            proposedMode = AppRuleMode.DAILY_LIMIT,
+            proposedLimitMinutes = 90,
+            effectiveNowMillis = raiseTime,
+        )
+        assertTrue(raiseRes is AppRuleChangeResolution.SchedulePendingLoosening)
+        val pendingRaise = (raiseRes as AppRuleChangeResolution.SchedulePendingLoosening).pendingChange
+        assertEquals(90, pendingRaise.targetLimitMinutes)
+        assertEquals(raiseTime + AppRulePolicyEngine.LOOSENING_DELAY_MILLIS, pendingRaise.effectiveAtMillis)
+
+        // 6. Removing an app rule is loosening -> pending 24h change; once due, rule is deleted
+        val removeTime = raiseTime + 1_000L
+        val removeRes = AppRulePolicyEngine.resolveRuleChange(
+            packageName = pkg,
+            existing = rule45,
+            proposedMode = null,
+            proposedLimitMinutes = null,
+            effectiveNowMillis = removeTime,
+        )
+        assertTrue(removeRes is AppRuleChangeResolution.SchedulePendingLoosening)
+        val pendingRemove = (removeRes as AppRuleChangeResolution.SchedulePendingLoosening).pendingChange
+        assertTrue(pendingRemove.isRemoval)
+        assertEquals(removeTime + AppRulePolicyEngine.LOOSENING_DELAY_MILLIS, pendingRemove.effectiveAtMillis)
+
+        val afterRemoveDue = AppRulePolicyEngine.applyDuePendingChanges(
+            currentRules = listOf(rule45),
+            pendingChanges = listOf(pendingRemove),
+            effectiveNowMillis = pendingRemove.effectiveAtMillis,
+        )
+        assertTrue("Rule must be removed once 24h delay elapses", afterRemoveDue.rules.isEmpty())
+        assertTrue(afterRemoveDue.remainingPending.isEmpty())
     }
 }

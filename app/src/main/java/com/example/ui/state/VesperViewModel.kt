@@ -5,10 +5,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.data.AllowedAppRuleEntity
+import com.example.data.AppRule
+import com.example.data.AppRuleMode
 import com.example.data.FocusPreferences
 import com.example.data.FocusPreferencesStore
 import com.example.data.FocusRepository
 import com.example.data.FocusScheduleEntity
+import com.example.data.PendingAppRuleChange
 import com.example.data.VesperFocusDatabase
 import com.example.prayer.AdhanPrayerCalculator
 import com.example.prayer.PrayerAsrMadhab
@@ -17,14 +20,18 @@ import com.example.prayer.PrayerCity
 import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
 import com.example.prayer.PrayerTimeSlot
+import com.example.service.AppBlockNotice
 import com.example.service.FocusGuardEvaluator
 import com.example.service.FocusScheduleScheduler
 import com.example.service.FocusSessionController
 import com.example.service.FocusWindowEngine
+import com.example.service.InstalledLauncherApp
+import com.example.service.InstalledLauncherAppsLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -66,6 +73,9 @@ data class VesperUiState(
     val schedules: List<FocusScheduleEntity> = emptyList(),
     val allAppRules: List<AllowedAppRuleEntity> = emptyList(),
     val permittedAppRules: List<AllowedAppRuleEntity> = emptyList(),
+    val packageRules: List<AppRule> = emptyList(),
+    val pendingAppRuleChanges: List<PendingAppRuleChange> = emptyList(),
+    val appBlockNotice: AppBlockNotice? = null,
     val preferences: FocusPreferences = FocusPreferences(),
     val prayerSettings: PrayerSettings = PrayerSettings(),
     val prayerSlots: List<PrayerTimeSlot> = emptyList(),
@@ -97,6 +107,14 @@ class VesperViewModel(
     private val repository = FocusRepository(database.focusDao(), prefsStore)
 
     private val _prayerLocationMessage = MutableStateFlow<String?>(null)
+    private val _installedLauncherApps = MutableStateFlow<List<InstalledLauncherApp>>(emptyList())
+    val installedLauncherApps: StateFlow<List<InstalledLauncherApp>> = _installedLauncherApps.asStateFlow()
+
+    private val _usedTodayMillisByPackage = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val usedTodayMillisByPackage: StateFlow<Map<String, Long>> = _usedTodayMillisByPackage.asStateFlow()
+
+    private val _effectiveNowMillis = MutableStateFlow(System.currentTimeMillis())
+    val effectiveNowMillis: StateFlow<Long> = _effectiveNowMillis.asStateFlow()
 
     val uiState: StateFlow<VesperUiState> = combine(
         repository.schedules,
@@ -113,6 +131,12 @@ class VesperViewModel(
             timer = timer,
             isLoaded = true,
         )
+    }.combine(repository.packageRules) { state, pkgRules ->
+        state.copy(packageRules = pkgRules)
+    }.combine(repository.pendingAppRuleChanges) { state, pending ->
+        state.copy(pendingAppRuleChanges = pending)
+    }.combine(FocusSessionController.appBlockNotice) { state, notice ->
+        state.copy(appBlockNotice = notice)
     }.combine(FocusSessionController.ambientTrack) { state, track ->
         state.copy(activeAmbientTrack = track)
     }.combine(FocusSessionController.overlayPermissionGranted) { state, granted ->
@@ -159,6 +183,82 @@ class VesperViewModel(
 
     fun refreshGuardPermissions() {
         FocusSessionController.refreshGuardPermissions(appContext)
+        viewModelScope.launch(Dispatchers.IO) {
+            val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+            _effectiveNowMillis.value = effectiveNow
+            repository.applyDuePendingAppRuleChanges(effectiveNow)
+        }
+    }
+
+    fun refreshInstalledAppsAndUsage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+            _effectiveNowMillis.value = effectiveNow
+            repository.applyDuePendingAppRuleChanges(effectiveNow)
+
+            val apps = InstalledLauncherAppsLoader.loadInstalledLauncherApps(appContext)
+            _installedLauncherApps.value = apps
+
+            val dailyLimitPackages = repository.packageRules.first()
+                .filter { it.mode == AppRuleMode.DAILY_LIMIT }
+                .map { it.packageName }
+                .toSet()
+            if (dailyLimitPackages.isNotEmpty()) {
+                val pinnedTz = FocusSessionController.getPinnedTimeZone(appContext)
+                _usedTodayMillisByPackage.value = InstalledLauncherAppsLoader.computeUsedTodayMillisBatch(
+                    context = appContext,
+                    targetPackages = dailyLimitPackages,
+                    effectiveNowMillis = effectiveNow,
+                    nowWallMillis = System.currentTimeMillis(),
+                    pinnedTimeZone = pinnedTz,
+                )
+            } else {
+                _usedTodayMillisByPackage.value = emptyMap()
+            }
+        }
+    }
+
+    fun requestAppRuleChange(
+        packageName: String,
+        mode: AppRuleMode?,
+        limitMinutes: Int?,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
+            _effectiveNowMillis.value = effectiveNow
+            repository.requestAppRuleChange(
+                packageName = packageName,
+                proposedMode = mode,
+                proposedLimitMinutes = limitMinutes,
+                effectiveNowMillis = effectiveNow,
+            )
+            val dailyLimitPackages = repository.packageRules.first()
+                .filter { it.mode == AppRuleMode.DAILY_LIMIT }
+                .map { it.packageName }
+                .toSet()
+            if (dailyLimitPackages.isNotEmpty()) {
+                val pinnedTz = FocusSessionController.getPinnedTimeZone(appContext)
+                _usedTodayMillisByPackage.value = InstalledLauncherAppsLoader.computeUsedTodayMillisBatch(
+                    context = appContext,
+                    targetPackages = dailyLimitPackages,
+                    effectiveNowMillis = effectiveNow,
+                    nowWallMillis = System.currentTimeMillis(),
+                    pinnedTimeZone = pinnedTz,
+                )
+            } else {
+                _usedTodayMillisByPackage.value = emptyMap()
+            }
+        }
+    }
+
+    fun cancelPendingAppRuleChange(packageName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.cancelPendingAppRuleChange(packageName)
+        }
+    }
+
+    fun clearAppBlockNotice() {
+        FocusSessionController.clearAppBlockNotice()
     }
 
     fun startCurrentPreviewSession() {

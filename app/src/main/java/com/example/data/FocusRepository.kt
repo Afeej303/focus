@@ -17,6 +17,8 @@ class FocusRepository(
     val schedules: Flow<List<FocusScheduleEntity>> = dao.getAllSchedules()
     val allAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getAllAppRules()
     val permittedAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getPermittedAppRules()
+    val packageRules: Flow<List<AppRule>> = dao.getAllPackageRules()
+    val pendingAppRuleChanges: Flow<List<PendingAppRuleChange>> = dao.getAllPendingAppRuleChanges()
     val preferences: Flow<FocusPreferences> = prefsStore.preferencesFlow
     val manualWindow: Flow<com.example.service.PersistedManualWindow> = prefsStore.manualWindowFlow
     val prayerSettings: Flow<PrayerSettings> = prefsStore.prayerSettingsFlow
@@ -87,6 +89,81 @@ class FocusRepository(
         val currentIdx = modes.indexOf(rule.permissionMode)
         val nextMode = modes[(currentIdx + 1) % modes.size]
         dao.updateAppRule(rule.copy(isPermitted = true, permissionMode = nextMode))
+    }
+
+    /**
+     * Applies any due 24-hour loosening changes first, then evaluates whether the requested
+     * change for [packageName] is tightening (applied immediately) or loosening (stored as a
+     * pending change effective after 24 hours).
+     */
+    suspend fun requestAppRuleChange(
+        packageName: String,
+        proposedMode: AppRuleMode?,
+        proposedLimitMinutes: Int?,
+        effectiveNowMillis: Long,
+    ): com.example.service.AppRuleChangeResolution {
+        applyDuePendingAppRuleChanges(effectiveNowMillis)
+        val existing = dao.getPackageRule(packageName)
+        val resolution = com.example.service.AppRulePolicyEngine.resolveRuleChange(
+            packageName = packageName,
+            existing = existing,
+            proposedMode = proposedMode,
+            proposedLimitMinutes = proposedLimitMinutes,
+            effectiveNowMillis = effectiveNowMillis,
+        )
+        when (resolution) {
+            is com.example.service.AppRuleChangeResolution.ApplyImmediately -> {
+                if (resolution.updatedRule == null) {
+                    dao.deletePackageRule(packageName)
+                } else {
+                    dao.upsertPackageRule(resolution.updatedRule)
+                }
+                if (resolution.cancelPendingForPackage) {
+                    dao.deletePendingAppRuleChange(packageName)
+                }
+            }
+            is com.example.service.AppRuleChangeResolution.SchedulePendingLoosening -> {
+                dao.upsertPendingAppRuleChange(resolution.pendingChange)
+            }
+        }
+        return resolution
+    }
+
+    /** Canceling a pending loosening keeps the stricter current rule active immediately. */
+    suspend fun cancelPendingAppRuleChange(packageName: String) {
+        dao.deletePendingAppRuleChange(packageName)
+    }
+
+    /** Applies any pending loosening changes whose effective timestamp has elapsed. */
+    suspend fun applyDuePendingAppRuleChanges(effectiveNowMillis: Long): Boolean {
+        val pending = dao.getAllPendingAppRuleChangesOnce()
+        if (pending.isEmpty()) return false
+        val currentRules = dao.getAllPackageRulesOnce()
+        val result = com.example.service.AppRulePolicyEngine.applyDuePendingChanges(
+            currentRules = currentRules,
+            pendingChanges = pending,
+            effectiveNowMillis = effectiveNowMillis,
+        )
+        if (result.appliedChanges.isEmpty()) return false
+        for (applied in result.appliedChanges) {
+            if (applied.isRemoval || applied.targetMode == null) {
+                dao.deletePackageRule(applied.packageName)
+            } else {
+                val limit = (applied.targetLimitMinutes ?: 30).coerceIn(
+                    com.example.service.AppRulePolicyEngine.MIN_LIMIT_MINUTES,
+                    com.example.service.AppRulePolicyEngine.MAX_LIMIT_MINUTES,
+                )
+                dao.upsertPackageRule(
+                    AppRule(
+                        packageName = applied.packageName,
+                        mode = applied.targetMode,
+                        limitMinutes = if (applied.targetMode == AppRuleMode.BLOCKED) 0 else limit,
+                    ),
+                )
+            }
+            dao.deletePendingAppRuleChange(applied.packageName)
+        }
+        return true
     }
 
     suspend fun setCustomDuration(minutes: Int) {
