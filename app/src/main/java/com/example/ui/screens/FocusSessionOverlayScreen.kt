@@ -33,12 +33,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.MoreTime
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
@@ -100,10 +97,8 @@ fun FocusSessionOverlayScreen(
     uiState: VesperUiState,
     hasOverlayPermission: Boolean = uiState.hasOverlayPermission,
     isSystemOverlayWindow: Boolean = false,
+    isScreenInteractive: Boolean = true,
     onStartFocus: () -> Unit,
-    onTogglePause: () -> Unit,
-    onAddFiveMinutes: () -> Unit,
-    onResetTimer: () -> Unit,
     onSaveNotes: (String) -> Unit,
     onSelectAmbientTrack: (AmbientTrack) -> Unit,
     onOpenRules: () -> Unit,
@@ -157,10 +152,8 @@ fun FocusSessionOverlayScreen(
                     ) {
                         DialSection(
                             timer = uiState.timer,
+                            isScreenInteractive = isScreenInteractive,
                             onStartFocus = onStartFocus,
-                            onTogglePause = onTogglePause,
-                            onAddFiveMinutes = onAddFiveMinutes,
-                            onResetTimer = onResetTimer,
                         )
                     }
 
@@ -172,6 +165,12 @@ fun FocusSessionOverlayScreen(
                     ) {
                         if (!hasOverlayPermission && !isSystemOverlayWindow) {
                             OverlayPermissionBanner(onGrantClick = onRequestOverlayPermission)
+                        } else if (!isLocked && !isSystemOverlayWindow && !uiState.hasAutoTimeEnabled) {
+                            AntiBypassHintBanner(
+                                title = stringResource(R.string.overlay_auto_time_warning_title),
+                                description = stringResource(R.string.overlay_auto_time_warning_desc),
+                                onSetupClick = onOpenRules,
+                            )
                         } else if (!isLocked && !isSystemOverlayWindow &&
                             !uiState.hasAccessibilityGuard && !uiState.hasUsageAccessPermission
                         ) {
@@ -199,6 +198,14 @@ fun FocusSessionOverlayScreen(
                         item(key = "overlay_permission_banner") {
                             OverlayPermissionBanner(onGrantClick = onRequestOverlayPermission)
                         }
+                    } else if (!isLocked && !isSystemOverlayWindow && !uiState.hasAutoTimeEnabled) {
+                        item(key = "auto_time_warning_banner") {
+                            AntiBypassHintBanner(
+                                title = stringResource(R.string.overlay_auto_time_warning_title),
+                                description = stringResource(R.string.overlay_auto_time_warning_desc),
+                                onSetupClick = onOpenRules,
+                            )
+                        }
                     } else if (!isLocked && !isSystemOverlayWindow &&
                         !uiState.hasAccessibilityGuard && !uiState.hasUsageAccessPermission
                     ) {
@@ -210,10 +217,8 @@ fun FocusSessionOverlayScreen(
                     item(key = "dial_section") {
                         DialSection(
                             timer = uiState.timer,
+                            isScreenInteractive = isScreenInteractive,
                             onStartFocus = onStartFocus,
-                            onTogglePause = onTogglePause,
-                            onAddFiveMinutes = onAddFiveMinutes,
-                            onResetTimer = onResetTimer,
                         )
                     }
 
@@ -358,6 +363,8 @@ private fun OverlayPermissionBanner(
 @Composable
 private fun AntiBypassHintBanner(
     onSetupClick: () -> Unit,
+    title: String = stringResource(R.string.overlay_guard_hint_title),
+    description: String = stringResource(R.string.overlay_guard_hint_desc),
 ) {
     Row(
         modifier = Modifier
@@ -394,12 +401,12 @@ private fun AntiBypassHintBanner(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = stringResource(R.string.overlay_guard_hint_title),
+                text = title,
                 style = MaterialTheme.typography.labelMedium,
                 color = VesperOnSurface,
             )
             Text(
-                text = stringResource(R.string.overlay_guard_hint_desc),
+                text = description,
                 style = MaterialTheme.typography.labelSmall,
                 color = VesperOnSurfaceVariant,
             )
@@ -436,21 +443,23 @@ private fun AntiBypassHintBanner(
 @Composable
 private fun DialSection(
     timer: ActiveTimerState,
+    isScreenInteractive: Boolean,
     onStartFocus: () -> Unit,
-    onTogglePause: () -> Unit,
-    onAddFiveMinutes: () -> Unit,
-    onResetTimer: () -> Unit,
 ) {
-    val animatedSweep by animateFloatAsState(
-        targetValue = 360f * timer.progressFraction,
-        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
-        label = "timer_arc_sweep",
-    )
+    val targetSweep = 360f * timer.progressFraction
+    val animatedSweep = if (isScreenInteractive) {
+        animateFloatAsState(
+            targetValue = targetSweep,
+            animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+            label = "timer_arc_sweep",
+        ).value
+    } else {
+        targetSweep
+    }
 
     val statusText = when {
         timer.remainingSeconds == 0 -> stringResource(R.string.overlay_session_complete)
         !timer.isActive -> stringResource(R.string.overlay_ready_label)
-        timer.isPaused -> stringResource(R.string.overlay_session_paused)
         else -> timer.untilLabel
     }
 
@@ -608,116 +617,6 @@ private fun DialSection(
                     style = MaterialTheme.typography.labelMedium,
                     color = VesperOnPrimary,
                 )
-            }
-        } else {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val pauseLabel = stringResource(
-                    if (timer.isPaused) R.string.overlay_resume else R.string.overlay_pause
-                )
-                Row(
-                    modifier = Modifier
-                        .testTag("pause_resume_button")
-                        .minimumInteractiveComponentSize()
-                        .then(
-                            if (timer.isPaused) {
-                                Modifier.neuPressed(
-                                    cornerRadius = 24.dp,
-                                    backgroundColor = VesperSurfaceContainerLow,
-                                )
-                            } else {
-                                Modifier.neuRaised(
-                                    cornerRadius = 24.dp,
-                                    backgroundColor = VesperSurfaceContainer,
-                                    depth = NeuDepth.RaisedSmall,
-                                )
-                            }
-                        )
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = ripple(color = VesperPrimary),
-                            role = Role.Button,
-                            onClick = onTogglePause,
-                        )
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = if (timer.isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                        contentDescription = pauseLabel,
-                        tint = if (timer.isPaused) VesperPrimary else VesperOnSurface,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = pauseLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (timer.isPaused) VesperPrimary else VesperOnSurface,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .testTag("add_five_min_button")
-                        .minimumInteractiveComponentSize()
-                        .neuRaised(
-                            cornerRadius = 24.dp,
-                            backgroundColor = VesperSurfaceContainer,
-                            depth = NeuDepth.RaisedSmall,
-                        )
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = ripple(color = VesperPrimary),
-                            role = Role.Button,
-                            onClick = onAddFiveMinutes,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreTime,
-                        contentDescription = stringResource(R.string.overlay_add_five_min),
-                        tint = VesperPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.overlay_add_five_min),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = VesperOnSurface,
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .testTag("reset_timer_button")
-                        .size(48.dp)
-                        .padding(4.dp)
-                        .neuRaised(
-                            backgroundColor = VesperSurfaceContainer,
-                            depth = NeuDepth.RaisedSmall,
-                            isCircle = true,
-                        )
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = ripple(color = VesperPrimary),
-                            role = Role.Button,
-                            onClick = onResetTimer,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = stringResource(R.string.overlay_reset),
-                        tint = VesperOnSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
             }
         }
     }

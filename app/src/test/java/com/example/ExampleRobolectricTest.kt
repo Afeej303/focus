@@ -109,7 +109,6 @@ class ExampleRobolectricTest {
                 sessionTitle = "Deep Work",
                 remainingSeconds = 23 * 60 + 40,
                 maxSeconds = 45 * 60,
-                isPaused = false,
                 isActive = true,
                 untilLabel = "Until 09:00 AM",
             ),
@@ -117,15 +116,11 @@ class ExampleRobolectricTest {
             isLoaded = true,
         )
 
-        var pausedClicked = false
         composeRule.setContent {
             VesperFocusTheme {
                 FocusSessionOverlayScreen(
                     uiState = sampleState,
                     onStartFocus = {},
-                    onTogglePause = { pausedClicked = true },
-                    onAddFiveMinutes = {},
-                    onResetTimer = {},
                     onSaveNotes = {},
                     onSelectAmbientTrack = {},
                     onOpenRules = {},
@@ -138,8 +133,9 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("overlay_session_title").assertTextContains("Deep Work")
         composeRule.onNodeWithTag("strict_lock_badge").assertIsDisplayed()
         composeRule.onNodeWithTag("time_left_display").assertTextContains("23:40")
-        composeRule.onNodeWithTag("pause_resume_button").performClick()
-        assertTrue(pausedClicked)
+        composeRule.onNodeWithTag("pause_resume_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("add_five_min_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("reset_timer_button").assertDoesNotExist()
     }
 
     @Test
@@ -162,9 +158,6 @@ class ExampleRobolectricTest {
                 FocusSessionOverlayScreen(
                     uiState = sampleState,
                     onStartFocus = { started = true },
-                    onTogglePause = {},
-                    onAddFiveMinutes = {},
-                    onResetTimer = {},
                     onSaveNotes = {},
                     onSelectAmbientTrack = {},
                     onOpenRules = {},

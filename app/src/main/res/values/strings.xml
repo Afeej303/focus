@@ -137,4 +137,8 @@
     <string name="overlay_guard_hint_title">Seal the Settings loophole</string>
     <string name="overlay_guard_hint_desc">Enable Accessibility or Usage Access in Rules to block disabling the overlay mid-session</string>
     <string name="overlay_guard_hint_cta">Set up</string>
+    <string name="rules_auto_time_title">Automatic Date &amp; Time</string>
+    <string name="rules_auto_time_warning">Guard not armed: enable Automatic date &amp; time in system settings</string>
+    <string name="overlay_auto_time_warning_title">Guard not armed</string>
+    <string name="overlay_auto_time_warning_desc">Automatic date &amp; time is off — enable it in Date &amp; Time settings</string>
 </resources>

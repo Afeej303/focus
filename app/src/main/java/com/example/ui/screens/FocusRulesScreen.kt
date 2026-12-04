@@ -60,6 +60,7 @@ fun FocusRulesScreen(
     onToggleAntiBypassGuard: (Boolean) -> Unit = {},
     onRequestAccessibilityGuard: () -> Unit = {},
     onRequestUsageAccess: () -> Unit = {},
+    onRequestAutoTimeSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(
@@ -127,6 +128,16 @@ fun FocusRulesScreen(
                         cardTag = "rules_usage_access_card",
                         buttonTag = "enable_usage_access_button",
                     )
+                    if (!uiState.hasAutoTimeEnabled) {
+                        GuardPermissionStatusCard(
+                            title = stringResource(R.string.rules_auto_time_title),
+                            subtitle = stringResource(R.string.rules_auto_time_warning),
+                            isGranted = false,
+                            onEnableClick = onRequestAutoTimeSettings,
+                            cardTag = "rules_auto_time_warning_card",
+                            buttonTag = "enable_auto_time_button",
+                        )
+                    }
                     StrictnessToggleCard(
                         title = stringResource(R.string.rules_anti_bypass_toggle_title),
                         subtitle = stringResource(R.string.rules_anti_bypass_toggle_desc),

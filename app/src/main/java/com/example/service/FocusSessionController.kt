@@ -1,15 +1,19 @@
 package com.example.service
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.data.AllowedAppRuleEntity
 import com.example.data.FocusPreferences
@@ -32,29 +36,54 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
  * Process-wide focus enforcement coordinator backed by stateless wall-clock window
- * evaluation ([FocusWindowEngine]). Nothing relies on an in-memory `isActive` flag or
- * a decrementing coroutine ticker: every accessibility event, alarm, boot event, and
- * cold process start checks [isFocusActiveNow] against persisted manual windows,
- * enabled schedules, and Islamic prayer windows with monotonic clock-tamper detection.
+ * evaluation ([FocusWindowEngine] + [FocusWindowBoundaryCache]).
+ *
+ * - Hydrates DataStore and Room asynchronously without `runBlocking`; before hydration
+ *   completes, evaluates against the synchronously mirrored last persisted window state.
+ * - Maintains an always-on monotonic clock anchor (wall millis, elapsedRealtime, boot count)
+ *   that is refreshed on every untampered evaluation and never cleared when a window ends.
+ * - Pins the timezone on first run so device timezone changes never move any window.
+ * - Conserves battery by stopping the 1-second UI loop when the screen is off, deduplicating
+ *   window-end alarms, and polling UsageStats only when Accessibility Guard is not running
+ *   and the screen is interactive.
  */
 object FocusSessionController {
 
     private const val TAG = "FocusSessionController"
-    private const val USAGE_POLL_INTERVAL_MS = 600L
+    private const val MIRROR_PREFS_NAME = "vesper_focus_window_mirror"
+    private const val USAGE_POLL_INTERVAL_MS = 1_250L
     private const val UI_REFRESH_INTERVAL_MS = 1_000L
     private const val ENFORCE_COOLDOWN_MS = 350L
+    private const val DATASTORE_ANCHOR_PERSIST_INTERVAL_MS = 30_000L
+
+    private const val KEY_MANUAL_TITLE = "manual_title"
+    private const val KEY_MANUAL_START = "manual_start"
+    private const val KEY_MANUAL_END = "manual_end"
+    private const val KEY_ANCHOR_WALL = "anchor_wall"
+    private const val KEY_ANCHOR_ELAPSED = "anchor_elapsed"
+    private const val KEY_ANCHOR_BOOT = "anchor_boot"
+    private const val KEY_DISMISSED_UNTIL = "dismissed_until"
+    private const val KEY_LAST_ACTIVE_TITLE = "last_active_title"
+    private const val KEY_LAST_ACTIVE_START = "last_active_start"
+    private const val KEY_LAST_ACTIVE_END = "last_active_end"
+    private const val KEY_LAST_ACTIVE_SOURCE = "last_active_source"
+    private const val KEY_PINNED_TZ = "pinned_tz"
+    private const val KEY_AUTO_START_SCHEDULES = "auto_start_schedules"
+    private const val KEY_ANTI_BYPASS_GUARD = "anti_bypass_guard"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val hydrationLock = Any()
+    private val stateLock = Any()
+    private val boundaryCache = FocusWindowBoundaryCache()
 
     private val _timerState = MutableStateFlow(ActiveTimerState())
     val timerState: StateFlow<ActiveTimerState> = _timerState.asStateFlow()
@@ -71,18 +100,33 @@ object FocusSessionController {
     private val _usageAccessGranted = MutableStateFlow(false)
     val usageAccessGranted: StateFlow<Boolean> = _usageAccessGranted.asStateFlow()
 
+    private val _autoTimeEnabled = MutableStateFlow(true)
+    val autoTimeEnabled: StateFlow<Boolean> = _autoTimeEnabled.asStateFlow()
+
+    private val _isScreenInteractive = MutableStateFlow(true)
+    val isScreenInteractive: StateFlow<Boolean> = _isScreenInteractive.asStateFlow()
+
     /** Non-null app name while the user is temporarily using a permitted external app. */
     private val _allowedAppPassThrough = MutableStateFlow<String?>(null)
     val allowedAppPassThrough: StateFlow<String?> = _allowedAppPassThrough.asStateFlow()
 
     @Volatile
+    private var mirrorLoaded: Boolean = false
+
+    @Volatile
     private var snapshotsHydrated: Boolean = false
+
+    @Volatile
+    private var hydrationLaunched: Boolean = false
 
     @Volatile
     private var observersStarted: Boolean = false
 
     @Volatile
     private var manualWindowSnapshot: PersistedManualWindow = PersistedManualWindow()
+
+    @Volatile
+    private var lastPersistedActiveWindow: ActiveFocusWindow? = null
 
     @Volatile
     private var schedulesSnapshot: List<FocusScheduleEntity> = emptyList()
@@ -92,6 +136,9 @@ object FocusSessionController {
 
     @Volatile
     private var prayerSettingsSnapshot: PrayerSettings = PrayerSettings()
+
+    @Volatile
+    private var pinnedTimeZoneIdSnapshot: String = ""
 
     @Volatile
     private var antiBypassGuardEnabledCache: Boolean = true
@@ -105,23 +152,28 @@ object FocusSessionController {
     @Volatile
     private var lastEnforceElapsedMs: Long = 0L
 
+    @Volatile
+    private var lastDataStoreAnchorPersistElapsedMs: Long = -DATASTORE_ANCHOR_PERSIST_INTERVAL_MS
+
+    @Volatile
+    private var scheduledWindowEndMillis: Long = 0L
+
+    private var screenStateReceiver: BroadcastReceiver? = null
     private var uiRefreshJob: Job? = null
     private var usageGuardJob: Job? = null
     private var audioJob: Job? = null
 
     /**
      * Called on cold process start ([com.example.VesperFocusApplication.onCreate]) and when
-     * services bind. Hydrates persisted state, syncs schedule/prayer alarms, and immediately
-     * restarts [FocusOverlayService] if a focus window is currently active.
+     * services bind. Loads the synchronous last-persisted mirror immediately (no `runBlocking`),
+     * kicks off async DataStore + Room hydration, and enforces any active window right away.
      */
     fun onProcessStart(context: Context) {
         val appContext = context.applicationContext
+        _isScreenInteractive.value = readScreenInteractive(appContext)
         refreshGuardPermissionsOnly(appContext)
-        ensureSnapshotsHydrated(appContext)
-        scope.launch(Dispatchers.IO) {
-            FocusScheduleScheduler.syncAllSchedules(appContext, schedulesSnapshot)
-            FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettingsSnapshot)
-        }
+        ensureMirrorLoaded(appContext)
+        hydrateSnapshotsAsync(appContext)
         syncEnforcementFromClock(appContext)
     }
 
@@ -131,90 +183,192 @@ object FocusSessionController {
 
     /**
      * Called from [FocusScheduleReceiver] on BOOT_COMPLETED, TIME_SET, TIMEZONE_CHANGED,
-     * DATE_CHANGED, or any schedule/prayer/window-end alarm. Reloads persisted state from
-     * disk, evaluates [isFocusActiveNow], and restarts [FocusOverlayService] immediately if
-     * a window is active.
+     * DATE_CHANGED, or any schedule/prayer/window-end alarm (already on Dispatchers.IO).
      */
-    suspend fun onBootOrAlarmEvent(context: Context) {
+    suspend fun onBootOrAlarmEvent(
+        context: Context,
+        resetScheduledAlarm: Boolean = false,
+    ) {
         val appContext = context.applicationContext
+        _isScreenInteractive.value = readScreenInteractive(appContext)
+        ensureMirrorLoaded(appContext)
+        boundaryCache.invalidate()
+        if (resetScheduledAlarm) {
+            scheduledWindowEndMillis = 0L
+        }
         reloadSnapshotsFromDisk(appContext)
         ensureObserversStarted(appContext)
         refreshGuardPermissionsOnly(appContext)
         syncEnforcementFromClock(appContext)
     }
 
+    fun getPinnedTimeZone(context: Context): TimeZone {
+        val appContext = context.applicationContext
+        ensureMirrorLoaded(appContext)
+        val id = pinnedTimeZoneIdSnapshot.ifBlank { preferencesSnapshot.pinnedTimeZoneId }
+        return FocusWindowEngine.resolvePinnedTimeZone(id)
+    }
+
     /**
      * Single stateless source of truth: checks the current wall + monotonic clock against
-     * all enabled schedules, prayer windows, and the persisted manual session.
+     * all enabled schedules, prayer windows, and the persisted manual session (or the last
+     * persisted window state while async hydration is still in flight).
      */
     fun isFocusActiveNow(context: Context): Boolean {
         return evaluateFocusWindowNow(context).isActive
     }
 
     /**
-     * Evaluates the currently active window (if any) directly from persisted state and
-     * system clocks, maintaining the monotonic clock-tamper anchor across boots and
-     * clearing expired manual windows automatically.
+     * Evaluates the currently active window (if any) using the boundary cache and pinned
+     * timezone, refreshing the always-on monotonic clock anchor on every untampered check.
      */
     fun evaluateFocusWindowNow(context: Context): FocusWindowEvaluation {
         val appContext = context.applicationContext
-        ensureSnapshotsHydrated(appContext)
+        ensureMirrorLoaded(appContext)
+        if (!snapshotsHydrated) {
+            hydrateSnapshotsAsync(appContext)
+        }
 
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val bootCount = readBootCount(appContext)
         val currentManual = manualWindowSnapshot
+        val pinnedTz = getPinnedTimeZone(appContext)
 
-        val evaluation = FocusWindowEngine.evaluateActiveWindow(
+        val evaluation = if (snapshotsHydrated) {
+            boundaryCache.evaluate(
+                nowWallMillis = nowWall,
+                nowElapsedMillis = nowElapsed,
+                manualWindow = currentManual,
+                schedules = schedulesSnapshot,
+                autoStartSchedules = preferencesSnapshot.autoStartSchedules,
+                prayerSettings = prayerSettingsSnapshot,
+                currentBootCount = bootCount,
+                timeZone = pinnedTz,
+            )
+        } else {
+            // Hydration is still in flight: evaluate against the last persisted window state
+            // rather than assuming no window is active.
+            evaluatePreHydrationMirror(
+                nowWallMillis = nowWall,
+                nowElapsedMillis = nowElapsed,
+                bootCount = bootCount,
+                manualWindow = currentManual,
+                lastActive = lastPersistedActiveWindow,
+            )
+        }
+
+        if (evaluation.clock.tampered) {
+            Log.w(
+                TAG,
+                "Clock tampering detected; ignoring device wall clock and enforcing monotonic anchor time.",
+            )
+        }
+
+        // Always keep the persisted monotonic clock anchor alive — refresh on every untampered
+        // evaluation and never clear it when a window ends.
+        var updatedManual = FocusWindowEngine.refreshAnchorIfUntampered(
+            current = currentManual,
+            clock = evaluation.clock,
             nowWallMillis = nowWall,
             nowElapsedMillis = nowElapsed,
-            manualWindow = currentManual,
-            schedules = schedulesSnapshot,
-            autoStartSchedules = preferencesSnapshot.autoStartSchedules,
-            prayerSettings = prayerSettingsSnapshot,
             currentBootCount = bootCount,
         )
 
-        if (evaluation.activeWindow != null) {
-            if (evaluation.clock.tampered) {
-                Log.w(
-                    TAG,
-                    "Clock tampering detected during active window '${evaluation.activeWindow.title}'; " +
-                        "enforcing original end using monotonic clock.",
-                )
-            }
-            // Establish or re-anchor monotonic clock pair after boot or when entering a schedule/prayer window
-            if (!currentManual.hasClockAnchor || evaluation.clock.rebooted) {
-                val anchored = currentManual.copy(
-                    clockAnchorWallMillis = nowWall,
-                    clockAnchorElapsedMillis = nowElapsed,
-                    clockAnchorBootCount = bootCount,
-                )
-                persistManualWindowAsync(appContext, anchored)
-            }
-        } else {
-            // Window is no longer active; clear any stale manual bounds or clock anchor
-            val hasExpiredManual = currentManual.hasActiveManualBounds && !currentManual.isPaused
-            val hasStaleAnchor = currentManual.hasClockAnchor
-            if (hasExpiredManual || hasStaleAnchor) {
-                val cleared = PersistedManualWindow(
-                    title = currentManual.title,
-                    dismissedUntilMillis = if (currentManual.dismissedUntilMillis > nowWall) {
-                        currentManual.dismissedUntilMillis
-                    } else {
-                        0L
-                    },
-                )
-                persistManualWindowAsync(appContext, cleared)
+        // Clear only expired manual window start/end bounds (keeping the clock anchor intact!)
+        val effectiveNow = evaluation.clock.effectiveNowMillis
+        val manualExpired = updatedManual.hasActiveManualBounds && effectiveNow >= updatedManual.endTimeMillis
+        val dismissedExpired = updatedManual.dismissedUntilMillis > 0L && effectiveNow >= updatedManual.dismissedUntilMillis
+        if (manualExpired || dismissedExpired) {
+            updatedManual = updatedManual.copy(
+                startTimeMillis = if (manualExpired) 0L else updatedManual.startTimeMillis,
+                endTimeMillis = if (manualExpired) 0L else updatedManual.endTimeMillis,
+                dismissedUntilMillis = if (dismissedExpired) 0L else updatedManual.dismissedUntilMillis,
+            )
+        }
+
+        val activeWindowChanged = evaluation.activeWindow != lastPersistedActiveWindow
+        if (snapshotsHydrated || evaluation.activeWindow != null) {
+            lastPersistedActiveWindow = evaluation.activeWindow
+        }
+
+        val boundsChanged = updatedManual.startTimeMillis != currentManual.startTimeMillis ||
+            updatedManual.endTimeMillis != currentManual.endTimeMillis ||
+            updatedManual.dismissedUntilMillis != currentManual.dismissedUntilMillis
+        val anchorChanged = updatedManual.clockAnchorWallMillis != currentManual.clockAnchorWallMillis ||
+            updatedManual.clockAnchorElapsedMillis != currentManual.clockAnchorElapsedMillis ||
+            updatedManual.clockAnchorBootCount != currentManual.clockAnchorBootCount
+
+        if (boundsChanged || anchorChanged || activeWindowChanged) {
+            manualWindowSnapshot = updatedManual
+            writeMirrorSync(appContext, updatedManual, lastPersistedActiveWindow)
+
+            val shouldFlushDataStore = boundsChanged ||
+                !currentManual.hasClockAnchor ||
+                evaluation.clock.rebooted ||
+                (anchorChanged && abs(nowElapsed - lastDataStoreAnchorPersistElapsedMs) >= DATASTORE_ANCHOR_PERSIST_INTERVAL_MS)
+            if (shouldFlushDataStore) {
+                lastDataStoreAnchorPersistElapsedMs = nowElapsed
+                persistManualWindowToDataStoreAsync(appContext, updatedManual)
             }
         }
 
         return evaluation
     }
 
+    private fun evaluatePreHydrationMirror(
+        nowWallMillis: Long,
+        nowElapsedMillis: Long,
+        bootCount: Int,
+        manualWindow: PersistedManualWindow,
+        lastActive: ActiveFocusWindow?,
+    ): FocusWindowEvaluation {
+        val clock = FocusWindowEngine.evaluateClock(
+            nowWallMillis = nowWallMillis,
+            nowElapsedMillis = nowElapsedMillis,
+            anchorWallMillis = manualWindow.clockAnchorWallMillis,
+            anchorElapsedMillis = manualWindow.clockAnchorElapsedMillis,
+            anchorBootCount = manualWindow.clockAnchorBootCount,
+            currentBootCount = bootCount,
+        )
+        val effectiveNow = clock.effectiveNowMillis
+        val candidates = mutableListOf<ActiveFocusWindow>()
+
+        if (manualWindow.hasActiveManualBounds &&
+            effectiveNow >= manualWindow.startTimeMillis &&
+            effectiveNow < manualWindow.endTimeMillis
+        ) {
+            candidates.add(
+                ActiveFocusWindow(
+                    title = manualWindow.title.ifBlank { "Deep Work" },
+                    startTimeMillis = manualWindow.startTimeMillis,
+                    endTimeMillis = manualWindow.endTimeMillis,
+                    source = FocusWindowSource.MANUAL,
+                )
+            )
+        }
+
+        if (lastActive != null &&
+            effectiveNow >= lastActive.startTimeMillis &&
+            effectiveNow < lastActive.endTimeMillis &&
+            lastActive.endTimeMillis > manualWindow.dismissedUntilMillis
+        ) {
+            candidates.add(lastActive)
+        }
+
+        val active = candidates.maxByOrNull { it.endTimeMillis }
+        return FocusWindowEvaluation(
+            activeWindow = active,
+            clock = clock,
+            nextBoundaryMillis = active?.endTimeMillis ?: Long.MAX_VALUE,
+            fromCache = false,
+        )
+    }
+
     /**
      * Evaluates [evaluateFocusWindowNow] and aligns UI timer state (computed from end timestamp),
-     * [FocusOverlayService], usage guard, and window-end alarm with the stateless truth.
+     * [FocusOverlayService], screen receiver, deduplicated window-end alarm, and conditional
+     * UsageStats fallback monitor with the stateless truth.
      */
     fun syncEnforcementFromClock(
         context: Context,
@@ -223,6 +377,7 @@ object FocusSessionController {
         val appContext = context.applicationContext
         val evaluation = evaluateFocusWindowNow(appContext)
         val activeWindow = evaluation.activeWindow
+        val pinnedTz = getPinnedTimeZone(appContext)
 
         if (activeWindow != null) {
             val remainingSeconds = FocusWindowEngine.remainingSecondsFor(
@@ -232,30 +387,47 @@ object FocusSessionController {
             val totalSeconds = ((activeWindow.durationMillis + 999L) / 1_000L)
                 .toInt()
                 .coerceAtLeast(remainingSeconds.coerceAtLeast(60))
-            val untilLabel = formatUntilLabel(activeWindow.endTimeMillis)
+            val untilLabel = formatUntilLabel(activeWindow.endTimeMillis, pinnedTz)
 
             _timerState.value = ActiveTimerState(
                 sessionTitle = activeWindow.title,
                 remainingSeconds = remainingSeconds,
                 maxSeconds = totalSeconds,
-                isPaused = activeWindow.isPaused,
                 isActive = true,
                 untilLabel = untilLabel,
             )
 
-            FocusScheduleScheduler.scheduleWindowEndAlarm(appContext, activeWindow.endTimeMillis)
-            ensureUiRefreshLoopRunning(appContext)
-            ensureUsageAccessGuardRunning(appContext)
+            // Schedule window-end alarm ONLY when the active window's end time changes
+            if (activeWindow.endTimeMillis != scheduledWindowEndMillis) {
+                FocusScheduleScheduler.scheduleWindowEndAlarm(appContext, activeWindow.endTimeMillis)
+                scheduledWindowEndMillis = activeWindow.endTimeMillis
+            }
+
+            registerScreenStateReceiverIfNeeded(appContext)
+            val interactive = readScreenInteractive(appContext)
+            _isScreenInteractive.value = interactive
+            if (interactive) {
+                ensureUiRefreshLoopRunning(appContext)
+                ensureUsageAccessGuardRunningIfNeeded(appContext)
+            } else {
+                stopUiRefreshLoop()
+                stopUsageAccessGuard()
+            }
+
             if (startOverlayIfActive && !FocusOverlayService.isRunning) {
                 FocusOverlayService.startOrUpdate(appContext)
             }
             return true
         } else {
+            unregisterScreenStateReceiver(appContext)
             stopUiRefreshLoop()
             stopUsageAccessGuard()
             _allowedAppPassThrough.value = null
             stopAmbientAudio()
-            FocusScheduleScheduler.cancelWindowEndAlarm(appContext)
+            if (scheduledWindowEndMillis != 0L) {
+                FocusScheduleScheduler.cancelWindowEndAlarm(appContext)
+                scheduledWindowEndMillis = 0L
+            }
 
             val prefs = preferencesSnapshot
             _timerState.update { current ->
@@ -264,7 +436,6 @@ object FocusSessionController {
                         sessionTitle = prefs.activeSessionTitle,
                         remainingSeconds = (prefs.customDurationMinutes.coerceAtLeast(1) * 60),
                         maxSeconds = (prefs.customDurationMinutes.coerceAtLeast(1) * 60),
-                        isPaused = false,
                         isActive = false,
                         untilLabel = prefs.activeSessionUntilLabel,
                     )
@@ -273,12 +444,11 @@ object FocusSessionController {
                         sessionTitle = prefs.activeSessionTitle,
                         remainingSeconds = prefs.activeSessionRemainingSeconds.coerceAtLeast(60),
                         maxSeconds = prefs.activeSessionMaxSeconds.coerceAtLeast(60),
-                        isPaused = false,
                         isActive = false,
                         untilLabel = prefs.activeSessionUntilLabel,
                     )
                 } else {
-                    current.copy(isActive = false, isPaused = false)
+                    current.copy(isActive = false)
                 }
             }
             FocusOverlayService.stop(appContext)
@@ -286,11 +456,21 @@ object FocusSessionController {
         }
     }
 
+    fun onAccessibilityGuardStateChanged(context: Context, running: Boolean) {
+        val appContext = context.applicationContext
+        _accessibilityGuardEnabled.value = running || FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
+        if (running) {
+            stopUsageAccessGuard()
+        } else if (isFocusActiveNow(appContext) && readScreenInteractive(appContext)) {
+            ensureUsageAccessGuardRunningIfNeeded(appContext)
+        }
+    }
+
     fun refreshOverlayPermission(context: Context): Boolean {
         val appContext = context.applicationContext
         val granted = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
         _overlayPermissionGranted.value = granted
-        if (granted && isFocusActiveNow(appContext)) {
+        if (granted && isFocusActiveNow(appContext) && !FocusOverlayService.isRunning) {
             FocusOverlayService.startOrUpdate(appContext)
         }
         return granted
@@ -299,7 +479,7 @@ object FocusSessionController {
     fun refreshGuardPermissions(context: Context) {
         val appContext = context.applicationContext
         refreshGuardPermissionsOnly(appContext)
-        if (_overlayPermissionGranted.value && isFocusActiveNow(appContext)) {
+        if (_overlayPermissionGranted.value && isFocusActiveNow(appContext) && !FocusOverlayService.isRunning) {
             FocusOverlayService.startOrUpdate(appContext)
         }
     }
@@ -308,6 +488,7 @@ object FocusSessionController {
         _overlayPermissionGranted.value = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
         _accessibilityGuardEnabled.value = FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
         _usageAccessGranted.value = FocusGuardEvaluator.isUsageAccessGranted(appContext)
+        _autoTimeEnabled.value = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
     }
 
@@ -357,7 +538,7 @@ object FocusSessionController {
 
         val hasOverlay = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
         _overlayPermissionGranted.value = hasOverlay
-        if (hasOverlay) {
+        if (hasOverlay && !FocusOverlayService.isRunning) {
             FocusOverlayService.startOrUpdate(appContext)
         }
 
@@ -378,7 +559,7 @@ object FocusSessionController {
         title: String? = null,
     ) {
         val appContext = context.applicationContext
-        ensureSnapshotsHydrated(appContext)
+        ensureMirrorLoaded(appContext)
 
         val cleanMinutes = minutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES)
         val totalMillis = cleanMinutes * 60_000L
@@ -390,24 +571,32 @@ object FocusSessionController {
             else -> "Deep Work"
         }
 
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val effectiveNow = evaluation.clock.effectiveNowMillis
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val bootCount = readBootCount(appContext)
-        val endWall = nowWall + totalMillis
-        val untilLabel = formatUntilLabel(endWall)
+        val endMillis = effectiveNow + totalMillis
+        val pinnedTz = getPinnedTimeZone(appContext)
+        val untilLabel = formatUntilLabel(endMillis, pinnedTz)
 
-        val persisted = PersistedManualWindow(
+        val currentManual = manualWindowSnapshot
+        val anchored = FocusWindowEngine.refreshAnchorIfUntampered(
+            current = currentManual,
+            clock = evaluation.clock,
+            nowWallMillis = nowWall,
+            nowElapsedMillis = nowElapsed,
+            currentBootCount = bootCount,
+        )
+        val persisted = anchored.copy(
             title = sessionName,
-            startTimeMillis = nowWall,
-            endTimeMillis = endWall,
-            isPaused = false,
-            pausedRemainingMillis = 0L,
-            clockAnchorWallMillis = nowWall,
-            clockAnchorElapsedMillis = nowElapsed,
-            clockAnchorBootCount = bootCount,
+            startTimeMillis = effectiveNow,
+            endTimeMillis = endMillis,
             dismissedUntilMillis = 0L,
         )
-        persistManualWindowAsync(appContext, persisted)
+
+        boundaryCache.invalidate()
+        persistManualWindowNow(appContext, persisted)
 
         _allowedAppPassThrough.value = null
         refreshGuardPermissionsOnly(appContext)
@@ -455,37 +644,25 @@ object FocusSessionController {
         val prayerEnd = effectiveNow + cleanMinutes * 60_000L
         val mergedStart = minOf(currentWindow.startTimeMillis, effectiveNow)
         val mergedEnd = maxOf(currentWindow.endTimeMillis, prayerEnd)
-        val untilLabel = formatUntilLabel(mergedEnd)
+        val pinnedTz = getPinnedTimeZone(appContext)
+        val untilLabel = formatUntilLabel(mergedEnd, pinnedTz)
 
-        val currentManual = manualWindowSnapshot
-        val anchorWall = if (currentManual.hasClockAnchor && !evaluation.clock.rebooted) {
-            currentManual.clockAnchorWallMillis
-        } else {
-            nowWall
-        }
-        val anchorElapsed = if (currentManual.hasClockAnchor && !evaluation.clock.rebooted) {
-            currentManual.clockAnchorElapsedMillis
-        } else {
-            nowElapsed
-        }
-        val anchorBoot = if (currentManual.hasClockAnchor && !evaluation.clock.rebooted) {
-            currentManual.clockAnchorBootCount
-        } else {
-            bootCount
-        }
-
-        val persisted = PersistedManualWindow(
+        val anchored = FocusWindowEngine.refreshAnchorIfUntampered(
+            current = manualWindowSnapshot,
+            clock = evaluation.clock,
+            nowWallMillis = nowWall,
+            nowElapsedMillis = nowElapsed,
+            currentBootCount = bootCount,
+        )
+        val persisted = anchored.copy(
             title = title,
             startTimeMillis = mergedStart,
             endTimeMillis = mergedEnd,
-            isPaused = false,
-            pausedRemainingMillis = 0L,
-            clockAnchorWallMillis = anchorWall,
-            clockAnchorElapsedMillis = anchorElapsed,
-            clockAnchorBootCount = anchorBoot,
             dismissedUntilMillis = 0L,
         )
-        persistManualWindowAsync(appContext, persisted)
+
+        boundaryCache.invalidate()
+        persistManualWindowNow(appContext, persisted)
 
         _allowedAppPassThrough.value = null
         refreshGuardPermissionsOnly(appContext)
@@ -514,151 +691,25 @@ object FocusSessionController {
         )
     }
 
-    fun togglePause(context: Context) {
-        val appContext = context.applicationContext
-        val evaluation = evaluateFocusWindowNow(appContext)
-        val activeWindow = evaluation.activeWindow
-        if (activeWindow == null) {
-            _timerState.update { it.copy(isPaused = !it.isPaused) }
-            return
-        }
-
-        val nowWall = System.currentTimeMillis()
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val bootCount = readBootCount(appContext)
-
-        val updated = if (!activeWindow.isPaused) {
-            val remainingMillis = (activeWindow.endTimeMillis - evaluation.clock.effectiveNowMillis)
-                .coerceAtLeast(1_000L)
-            manualWindowSnapshot.copy(
-                title = activeWindow.title,
-                startTimeMillis = activeWindow.startTimeMillis,
-                endTimeMillis = activeWindow.endTimeMillis,
-                isPaused = true,
-                pausedRemainingMillis = remainingMillis,
-            )
-        } else {
-            val remainingMillis = (activeWindow.pausedRemainingMillis ?: 60_000L).coerceAtLeast(1_000L)
-            val newEnd = nowWall + remainingMillis
-            PersistedManualWindow(
-                title = activeWindow.title,
-                startTimeMillis = activeWindow.startTimeMillis.takeIf { it > 0L } ?: nowWall,
-                endTimeMillis = newEnd,
-                isPaused = false,
-                pausedRemainingMillis = 0L,
-                clockAnchorWallMillis = nowWall,
-                clockAnchorElapsedMillis = nowElapsed,
-                clockAnchorBootCount = bootCount,
-                dismissedUntilMillis = 0L,
-            )
-        }
-
-        persistManualWindowAsync(appContext, updated)
-        syncEnforcementFromClock(appContext)
-    }
-
-    fun addFiveMinutes(context: Context) {
-        val appContext = context.applicationContext
-        val evaluation = evaluateFocusWindowNow(appContext)
-        val activeWindow = evaluation.activeWindow
-        val addedMillis = 5 * 60_000L
-
-        if (activeWindow == null) {
-            _timerState.update { current ->
-                val nextRemaining = (current.remainingSeconds + 300)
-                    .coerceAtMost(FocusWindowEngine.MAX_WINDOW_MINUTES * 60)
-                val nextMax = maxOf(current.maxSeconds, nextRemaining)
-                current.copy(
-                    remainingSeconds = nextRemaining,
-                    maxSeconds = nextMax,
-                    untilLabel = formatUntilLabel(System.currentTimeMillis() + nextRemaining * 1_000L),
-                )
-            }
-            return
-        }
-
-        val effectiveNow = evaluation.clock.effectiveNowMillis
-        val maxEnd = effectiveNow + FocusWindowEngine.MAX_WINDOW_MINUTES * 60_000L
-        val updated = if (activeWindow.isPaused) {
-            val nextPausedRemaining = ((activeWindow.pausedRemainingMillis ?: 0L) + addedMillis)
-                .coerceAtMost(FocusWindowEngine.MAX_WINDOW_MINUTES * 60_000L)
-            manualWindowSnapshot.copy(
-                title = activeWindow.title,
-                startTimeMillis = activeWindow.startTimeMillis,
-                endTimeMillis = (activeWindow.endTimeMillis + addedMillis).coerceAtMost(maxEnd),
-                isPaused = true,
-                pausedRemainingMillis = nextPausedRemaining,
-            )
-        } else {
-            val nextEnd = (activeWindow.endTimeMillis + addedMillis).coerceAtMost(maxEnd)
-            manualWindowSnapshot.copy(
-                title = activeWindow.title,
-                startTimeMillis = activeWindow.startTimeMillis,
-                endTimeMillis = nextEnd,
-                isPaused = false,
-                pausedRemainingMillis = 0L,
-            )
-        }
-
-        persistManualWindowAsync(appContext, updated)
-        syncEnforcementFromClock(appContext)
-    }
-
-    fun resetCurrentSession(context: Context) {
-        val appContext = context.applicationContext
-        val evaluation = evaluateFocusWindowNow(appContext)
-        val activeWindow = evaluation.activeWindow
-
-        if (activeWindow == null) {
-            _timerState.update { current ->
-                val resetRemaining = current.maxSeconds.coerceAtLeast(60)
-                current.copy(
-                    remainingSeconds = resetRemaining,
-                    isPaused = false,
-                    untilLabel = formatUntilLabel(System.currentTimeMillis() + resetRemaining * 1_000L),
-                )
-            }
-            return
-        }
-
-        val nowWall = System.currentTimeMillis()
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val bootCount = readBootCount(appContext)
-        val durationMillis = activeWindow.durationMillis
-            .coerceIn(60_000L, FocusWindowEngine.MAX_WINDOW_MINUTES * 60_000L)
-
-        val persisted = PersistedManualWindow(
-            title = activeWindow.title,
-            startTimeMillis = nowWall,
-            endTimeMillis = nowWall + durationMillis,
-            isPaused = false,
-            pausedRemainingMillis = 0L,
-            clockAnchorWallMillis = nowWall,
-            clockAnchorElapsedMillis = nowElapsed,
-            clockAnchorBootCount = bootCount,
-            dismissedUntilMillis = 0L,
-        )
-        persistManualWindowAsync(appContext, persisted)
-        syncEnforcementFromClock(appContext)
-    }
-
+    /**
+     * Programmatically ends the active focus session while preserving the always-on
+     * monotonic clock anchor. Intentionally kept unwired from the UI.
+     */
     fun endFocusSession(context: Context) {
         val appContext = context.applicationContext
         val evaluation = evaluateFocusWindowNow(appContext)
         val dismissedUntil = evaluation.activeWindow?.endTimeMillis ?: 0L
+        val currentManual = manualWindowSnapshot
 
-        val cleared = PersistedManualWindow(
+        val cleared = currentManual.copy(
             title = evaluation.activeWindow?.title ?: _timerState.value.sessionTitle,
             startTimeMillis = 0L,
             endTimeMillis = 0L,
-            isPaused = false,
-            pausedRemainingMillis = 0L,
-            clockAnchorWallMillis = 0L,
-            clockAnchorElapsedMillis = -1L,
-            clockAnchorBootCount = -1,
             dismissedUntilMillis = dismissedUntil,
         )
-        persistManualWindowAsync(appContext, cleared)
+        boundaryCache.invalidate()
+        lastPersistedActiveWindow = null
+        persistManualWindowNow(appContext, cleared)
         syncEnforcementFromClock(appContext)
     }
 
@@ -734,14 +785,19 @@ object FocusSessionController {
 
     /**
      * Lightweight display refresh loop that recomputes the UI countdown from the persisted
-     * end timestamp every second. Enforcement never depends on this loop being alive.
+     * end timestamp every second ONLY while the screen is interactive.
      */
     fun ensureUiRefreshLoopRunning(context: Context) {
         val appContext = context.applicationContext
+        if (!readScreenInteractive(appContext)) {
+            stopUiRefreshLoop()
+            return
+        }
         if (uiRefreshJob?.isActive == true) return
         uiRefreshJob = scope.launch {
-            while (isActive) {
+            while (isActive && _isScreenInteractive.value) {
                 delay(UI_REFRESH_INTERVAL_MS)
+                if (!_isScreenInteractive.value) break
                 val stillActive = syncEnforcementFromClock(appContext)
                 if (!stillActive) break
             }
@@ -753,11 +809,24 @@ object FocusSessionController {
         uiRefreshJob = null
     }
 
-    private fun ensureUsageAccessGuardRunning(appContext: Context) {
+    /**
+     * Runs the UsageStats fallback foreground poll ONLY when the Accessibility Guard is NOT
+     * running AND the screen is interactive, at a battery-friendly 1250ms cadence.
+     */
+    private fun ensureUsageAccessGuardRunningIfNeeded(appContext: Context) {
+        if (FocusGuardAccessibilityService.isRunning || !readScreenInteractive(appContext)) {
+            stopUsageAccessGuard()
+            return
+        }
         if (usageGuardJob?.isActive == true) return
         usageGuardJob = scope.launch(Dispatchers.IO) {
-            while (isActive && isFocusActiveNow(appContext)) {
+            while (isActive &&
+                _isScreenInteractive.value &&
+                !FocusGuardAccessibilityService.isRunning &&
+                isFocusActiveNow(appContext)
+            ) {
                 delay(USAGE_POLL_INTERVAL_MS)
+                if (!_isScreenInteractive.value || FocusGuardAccessibilityService.isRunning) break
                 if (!antiBypassGuardEnabledCache) continue
                 val hasUsage = FocusGuardEvaluator.isUsageAccessGranted(appContext)
                 _usageAccessGranted.value = hasUsage
@@ -776,40 +845,197 @@ object FocusSessionController {
         usageGuardJob = null
     }
 
-    private fun ensureSnapshotsHydrated(appContext: Context) {
-        if (snapshotsHydrated) return
-        synchronized(hydrationLock) {
-            if (snapshotsHydrated) return
-            runBlocking(Dispatchers.IO) {
-                reloadSnapshotsFromDisk(appContext)
+    private fun registerScreenStateReceiverIfNeeded(appContext: Context) {
+        synchronized(stateLock) {
+            if (screenStateReceiver != null) return
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_OFF -> {
+                            _isScreenInteractive.value = false
+                            stopUiRefreshLoop()
+                            stopUsageAccessGuard()
+                        }
+                        Intent.ACTION_SCREEN_ON -> {
+                            _isScreenInteractive.value = true
+                            syncEnforcementFromClock(appContext)
+                        }
+                    }
+                }
             }
-            snapshotsHydrated = true
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    appContext,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                screenStateReceiver = receiver
+            }
         }
-        ensureObserversStarted(appContext)
+    }
+
+    private fun unregisterScreenStateReceiver(appContext: Context) {
+        synchronized(stateLock) {
+            val existing = screenStateReceiver ?: return
+            screenStateReceiver = null
+            runCatching { appContext.unregisterReceiver(existing) }
+        }
+    }
+
+    private fun readScreenInteractive(context: Context): Boolean = runCatching {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isInteractive ?: true
+    }.getOrDefault(true)
+
+    private fun ensureMirrorLoaded(appContext: Context) {
+        if (mirrorLoaded) return
+        synchronized(stateLock) {
+            if (mirrorLoaded) return
+            val sp = appContext.getSharedPreferences(MIRROR_PREFS_NAME, Context.MODE_PRIVATE)
+            val savedTz = sp.getString(KEY_PINNED_TZ, null).orEmpty()
+            val pinnedTz = if (savedTz.isNotBlank()) {
+                savedTz
+            } else {
+                val deviceTz = TimeZone.getDefault().id
+                sp.edit().putString(KEY_PINNED_TZ, deviceTz).apply()
+                deviceTz
+            }
+            pinnedTimeZoneIdSnapshot = pinnedTz
+            antiBypassGuardEnabledCache = sp.getBoolean(KEY_ANTI_BYPASS_GUARD, true)
+            preferencesSnapshot = preferencesSnapshot.copy(
+                autoStartSchedules = sp.getBoolean(KEY_AUTO_START_SCHEDULES, true),
+                antiBypassGuardEnabled = antiBypassGuardEnabledCache,
+                pinnedTimeZoneId = pinnedTz,
+            )
+
+            manualWindowSnapshot = PersistedManualWindow(
+                title = sp.getString(KEY_MANUAL_TITLE, "Deep Work") ?: "Deep Work",
+                startTimeMillis = sp.getLong(KEY_MANUAL_START, 0L),
+                endTimeMillis = sp.getLong(KEY_MANUAL_END, 0L),
+                clockAnchorWallMillis = sp.getLong(KEY_ANCHOR_WALL, 0L),
+                clockAnchorElapsedMillis = sp.getLong(KEY_ANCHOR_ELAPSED, -1L),
+                clockAnchorBootCount = sp.getInt(KEY_ANCHOR_BOOT, -1),
+                dismissedUntilMillis = sp.getLong(KEY_DISMISSED_UNTIL, 0L),
+            )
+
+            val lastStart = sp.getLong(KEY_LAST_ACTIVE_START, 0L)
+            val lastEnd = sp.getLong(KEY_LAST_ACTIVE_END, 0L)
+            if (lastStart > 0L && lastEnd > lastStart) {
+                val lastTitle = sp.getString(KEY_LAST_ACTIVE_TITLE, "Deep Work") ?: "Deep Work"
+                val sourceName = sp.getString(KEY_LAST_ACTIVE_SOURCE, FocusWindowSource.MANUAL.name)
+                val source = FocusWindowSource.entries.firstOrNull { it.name == sourceName }
+                    ?: FocusWindowSource.MANUAL
+                lastPersistedActiveWindow = ActiveFocusWindow(
+                    title = lastTitle,
+                    startTimeMillis = lastStart,
+                    endTimeMillis = lastEnd,
+                    source = source,
+                )
+            }
+            mirrorLoaded = true
+        }
+    }
+
+    private fun writeMirrorSync(
+        appContext: Context,
+        manual: PersistedManualWindow,
+        activeWindow: ActiveFocusWindow?,
+    ) {
+        val sp = appContext.getSharedPreferences(MIRROR_PREFS_NAME, Context.MODE_PRIVATE)
+        sp.edit().apply {
+            putString(KEY_MANUAL_TITLE, manual.title)
+            putLong(KEY_MANUAL_START, manual.startTimeMillis)
+            putLong(KEY_MANUAL_END, manual.endTimeMillis)
+            putLong(KEY_ANCHOR_WALL, manual.clockAnchorWallMillis)
+            putLong(KEY_ANCHOR_ELAPSED, manual.clockAnchorElapsedMillis)
+            putInt(KEY_ANCHOR_BOOT, manual.clockAnchorBootCount)
+            putLong(KEY_DISMISSED_UNTIL, manual.dismissedUntilMillis)
+            if (pinnedTimeZoneIdSnapshot.isNotBlank()) {
+                putString(KEY_PINNED_TZ, pinnedTimeZoneIdSnapshot)
+            }
+            putBoolean(KEY_AUTO_START_SCHEDULES, preferencesSnapshot.autoStartSchedules)
+            putBoolean(KEY_ANTI_BYPASS_GUARD, antiBypassGuardEnabledCache)
+            if (activeWindow != null) {
+                putString(KEY_LAST_ACTIVE_TITLE, activeWindow.title)
+                putLong(KEY_LAST_ACTIVE_START, activeWindow.startTimeMillis)
+                putLong(KEY_LAST_ACTIVE_END, activeWindow.endTimeMillis)
+                putString(KEY_LAST_ACTIVE_SOURCE, activeWindow.source.name)
+            } else {
+                remove(KEY_LAST_ACTIVE_TITLE)
+                remove(KEY_LAST_ACTIVE_START)
+                remove(KEY_LAST_ACTIVE_END)
+                remove(KEY_LAST_ACTIVE_SOURCE)
+            }
+            apply()
+        }
+    }
+
+    private fun hydrateSnapshotsAsync(appContext: Context) {
+        if (hydrationLaunched) return
+        synchronized(stateLock) {
+            if (hydrationLaunched) return
+            hydrationLaunched = true
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                reloadSnapshotsFromDisk(appContext)
+                ensureObserversStarted(appContext)
+                val pinnedTz = getPinnedTimeZone(appContext)
+                FocusScheduleScheduler.syncAllSchedules(appContext, schedulesSnapshot, pinnedTz)
+                FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettingsSnapshot, pinnedTz)
+                syncEnforcementFromClock(appContext)
+            }.onFailure {
+                synchronized(stateLock) { hydrationLaunched = false }
+            }
+        }
     }
 
     private suspend fun reloadSnapshotsFromDisk(appContext: Context) {
         val repo = repository(appContext)
         repo.ensureSeeded()
-        val prefs = repo.preferences.first()
-        val manual = repo.manualWindow.first()
+        val pinnedTzId = repo.ensurePinnedTimeZoneId()
+        val prefs = repo.preferences.first().copy(pinnedTimeZoneId = pinnedTzId)
+        val diskManual = repo.manualWindow.first()
         val schedules = repo.schedules.first()
         val prayerSettings = repo.prayerSettings.first()
         val permittedRules = repo.permittedAppRules.first()
 
+        // Prefer the freshest monotonic anchor between mirror and DataStore so a crash
+        // before async DataStore flush never loses the anchor.
+        val currentManual = manualWindowSnapshot
+        val mergedManual = if (diskManual.hasClockAnchor) {
+            diskManual
+        } else if (currentManual.hasClockAnchor) {
+            diskManual.copy(
+                clockAnchorWallMillis = currentManual.clockAnchorWallMillis,
+                clockAnchorElapsedMillis = currentManual.clockAnchorElapsedMillis,
+                clockAnchorBootCount = currentManual.clockAnchorBootCount,
+            )
+        } else {
+            diskManual
+        }
+
+        pinnedTimeZoneIdSnapshot = pinnedTzId
         preferencesSnapshot = prefs
-        manualWindowSnapshot = manual
+        manualWindowSnapshot = mergedManual
         schedulesSnapshot = schedules
         prayerSettingsSnapshot = prayerSettings
         antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
         allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(appContext, permittedRules)
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
+        boundaryCache.invalidate()
         snapshotsHydrated = true
+        writeMirrorSync(appContext, mergedManual, lastPersistedActiveWindow)
     }
 
     private fun ensureObserversStarted(appContext: Context) {
         if (observersStarted) return
-        synchronized(hydrationLock) {
+        synchronized(stateLock) {
             if (observersStarted) return
             observersStarted = true
         }
@@ -817,23 +1043,40 @@ object FocusSessionController {
         val repo = repository(appContext)
         scope.launch(Dispatchers.IO) {
             repo.manualWindow.collect { manual ->
-                manualWindowSnapshot = manual
+                // Keep existing in-memory anchor if DataStore hasn't flushed a newer one yet
+                val current = manualWindowSnapshot
+                val next = if (!manual.hasClockAnchor && current.hasClockAnchor) {
+                    manual.copy(
+                        clockAnchorWallMillis = current.clockAnchorWallMillis,
+                        clockAnchorElapsedMillis = current.clockAnchorElapsedMillis,
+                        clockAnchorBootCount = current.clockAnchorBootCount,
+                    )
+                } else {
+                    manual
+                }
+                manualWindowSnapshot = next
+                boundaryCache.invalidate()
             }
         }
         scope.launch(Dispatchers.IO) {
             repo.schedules.collect { schedules ->
                 schedulesSnapshot = schedules
+                boundaryCache.invalidate()
             }
         }
         scope.launch(Dispatchers.IO) {
             repo.preferences.collect { prefs ->
-                preferencesSnapshot = prefs
+                val resolvedTz = prefs.pinnedTimeZoneId.ifBlank { pinnedTimeZoneIdSnapshot }
+                pinnedTimeZoneIdSnapshot = resolvedTz
+                preferencesSnapshot = prefs.copy(pinnedTimeZoneId = resolvedTz)
                 antiBypassGuardEnabledCache = prefs.antiBypassGuardEnabled
+                boundaryCache.invalidate()
             }
         }
         scope.launch(Dispatchers.IO) {
             repo.prayerSettings.collect { settings ->
                 prayerSettingsSnapshot = settings
+                boundaryCache.invalidate()
             }
         }
         scope.launch(Dispatchers.IO) {
@@ -843,8 +1086,14 @@ object FocusSessionController {
         }
     }
 
-    private fun persistManualWindowAsync(appContext: Context, window: PersistedManualWindow) {
+    private fun persistManualWindowNow(appContext: Context, window: PersistedManualWindow) {
         manualWindowSnapshot = window
+        writeMirrorSync(appContext, window, lastPersistedActiveWindow)
+        lastDataStoreAnchorPersistElapsedMs = SystemClock.elapsedRealtime()
+        persistManualWindowToDataStoreAsync(appContext, window)
+    }
+
+    private fun persistManualWindowToDataStoreAsync(appContext: Context, window: PersistedManualWindow) {
         scope.launch(Dispatchers.IO) {
             runCatching {
                 repository(appContext).saveManualWindow(window)
@@ -931,8 +1180,10 @@ object FocusSessionController {
         return FocusRepository(db.focusDao(), FocusPreferencesStore(context))
     }
 
-    private fun formatUntilLabel(endTimeMillis: Long): String {
-        val fmt = SimpleDateFormat("hh:mm a", Locale.US)
+    private fun formatUntilLabel(endTimeMillis: Long, timeZone: TimeZone): String {
+        val fmt = SimpleDateFormat("hh:mm a", Locale.US).apply {
+            this.timeZone = timeZone
+        }
         return "Until ${fmt.format(Date(endTimeMillis))}"
     }
 }

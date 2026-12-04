@@ -10,6 +10,7 @@ import com.example.prayer.AdhanPrayerCalculator
 import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
 import java.util.Calendar
+import java.util.TimeZone
 
 object FocusScheduleScheduler {
 
@@ -23,24 +24,32 @@ object FocusScheduleScheduler {
 
     const val ACTION_WINDOW_END = "com.example.action.FOCUS_WINDOW_END"
 
-    fun syncAllSchedules(context: Context, schedules: List<FocusScheduleEntity>) {
+    fun syncAllSchedules(
+        context: Context,
+        schedules: List<FocusScheduleEntity>,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ) {
         schedules.forEach { schedule ->
             if (schedule.isEnabled) {
-                scheduleNextAlarm(context, schedule)
+                scheduleNextAlarm(context, schedule, timeZone)
             } else {
                 cancelAlarm(context, schedule.id)
             }
         }
     }
 
-    fun syncPrayerAlarms(context: Context, settings: PrayerSettings) {
+    fun syncPrayerAlarms(
+        context: Context,
+        settings: PrayerSettings,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ) {
         if (!settings.enabled) {
             cancelAllPrayerAlarms(context)
             return
         }
         PrayerName.entries.forEach { prayer ->
             if (settings.isPrayerEnabled(prayer)) {
-                schedulePrayerAlarm(context, prayer, settings)
+                schedulePrayerAlarm(context, prayer, settings, timeZone)
             } else {
                 cancelPrayerAlarm(context, prayer)
             }
@@ -82,8 +91,13 @@ object FocusScheduleScheduler {
         context: Context,
         prayer: PrayerName,
         settings: PrayerSettings,
+        timeZone: TimeZone,
     ) {
-        val triggerAtMillis = AdhanPrayerCalculator.computeNextTriggerMillis(prayer, settings)
+        val triggerAtMillis = AdhanPrayerCalculator.computeNextTriggerMillis(
+            prayer = prayer,
+            settings = settings,
+            timeZone = timeZone,
+        )
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pendingIntent = buildPrayerPendingIntent(context, prayer)
         scheduleExactOrInexact(alarmManager, triggerAtMillis, pendingIntent)
@@ -106,8 +120,12 @@ object FocusScheduleScheduler {
         }
     }
 
-    fun scheduleNextAlarm(context: Context, schedule: FocusScheduleEntity) {
-        val triggerAtMillis = computeNextTriggerMillis(schedule) ?: return
+    fun scheduleNextAlarm(
+        context: Context,
+        schedule: FocusScheduleEntity,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ) {
+        val triggerAtMillis = computeNextTriggerMillis(schedule, timeZone = timeZone) ?: return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pendingIntent = buildPendingIntent(context, schedule)
         scheduleExactOrInexact(alarmManager, triggerAtMillis, pendingIntent)
@@ -133,11 +151,12 @@ object FocusScheduleScheduler {
     fun computeNextTriggerMillis(
         schedule: FocusScheduleEntity,
         nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault(),
     ): Long? {
         val activeDays = schedule.activeDays
         if (activeDays.isEmpty()) return null
 
-        val candidate = Calendar.getInstance().apply {
+        val candidate = Calendar.getInstance(timeZone).apply {
             timeInMillis = nowMillis
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)

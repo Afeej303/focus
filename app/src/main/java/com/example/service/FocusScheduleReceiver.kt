@@ -25,6 +25,7 @@ class FocusScheduleReceiver : BroadcastReceiver() {
                     FocusPreferencesStore(appContext),
                 )
                 repo.ensureSeeded()
+                val pinnedTimeZone = FocusWindowEngine.resolvePinnedTimeZone(repo.ensurePinnedTimeZoneId())
 
                 val schedules = repo.schedules.first()
                 val prayerSettings = repo.prayerSettings.first()
@@ -34,11 +35,14 @@ class FocusScheduleReceiver : BroadcastReceiver() {
                     Intent.ACTION_TIME_CHANGED,
                     Intent.ACTION_TIMEZONE_CHANGED,
                     Intent.ACTION_DATE_CHANGED -> {
-                        FocusScheduleScheduler.syncAllSchedules(appContext, schedules)
-                        FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettings)
+                        FocusScheduleScheduler.syncAllSchedules(appContext, schedules, pinnedTimeZone)
+                        FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettings, pinnedTimeZone)
                         // Statelessly evaluate all active windows (with tamper/reboot handling)
                         // and restart FocusOverlayService immediately if a window is active.
-                        FocusSessionController.onBootOrAlarmEvent(appContext)
+                        FocusSessionController.onBootOrAlarmEvent(
+                            context = appContext,
+                            resetScheduledAlarm = true,
+                        )
                     }
                     FocusScheduleScheduler.ACTION_TRIGGER_SCHEDULE,
                     FocusScheduleScheduler.ACTION_TRIGGER_PRAYER -> {
@@ -51,12 +55,15 @@ class FocusScheduleReceiver : BroadcastReceiver() {
                             FocusSessionController.onBootOrAlarmEvent(appContext)
                         }
 
-                        // Reschedule all enabled alarms for their next occurrence
-                        FocusScheduleScheduler.syncAllSchedules(appContext, schedules)
-                        FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettings)
+                        // Reschedule all enabled alarms for their next occurrence using pinned timezone
+                        FocusScheduleScheduler.syncAllSchedules(appContext, schedules, pinnedTimeZone)
+                        FocusScheduleScheduler.syncPrayerAlarms(appContext, prayerSettings, pinnedTimeZone)
                     }
                     FocusScheduleScheduler.ACTION_WINDOW_END -> {
-                        FocusSessionController.onBootOrAlarmEvent(appContext)
+                        FocusSessionController.onBootOrAlarmEvent(
+                            context = appContext,
+                            resetScheduledAlarm = true,
+                        )
                     }
                 }
             } finally {

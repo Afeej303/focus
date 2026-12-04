@@ -257,6 +257,17 @@ object FocusGuardEvaluator {
             }
     }
 
+    fun isAutoTimeEnabled(context: Context): Boolean = runCatching {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME, 1) == 1
+    }.getOrDefault(true)
+
+    fun isGuardArmed(
+        guardEnabled: Boolean,
+        accessibilityEnabled: Boolean,
+        usageAccessGranted: Boolean,
+        autoTimeEnabled: Boolean,
+    ): Boolean = guardEnabled && autoTimeEnabled && (accessibilityEnabled || usageAccessGranted)
+
     @Suppress("DEPRECATION")
     fun isUsageAccessGranted(context: Context): Boolean {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager

@@ -17,8 +17,10 @@ import com.example.prayer.PrayerCity
 import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
 import com.example.prayer.PrayerTimeSlot
+import com.example.service.FocusGuardEvaluator
 import com.example.service.FocusScheduleScheduler
 import com.example.service.FocusSessionController
+import com.example.service.FocusWindowEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,7 +42,6 @@ data class ActiveTimerState(
     val sessionTitle: String = "Deep Work",
     val remainingSeconds: Int = 23 * 60 + 40,
     val maxSeconds: Int = 45 * 60,
-    val isPaused: Boolean = false,
     val isActive: Boolean = false,
     val untilLabel: String = "Until 09:00 AM",
 ) {
@@ -74,8 +75,17 @@ data class VesperUiState(
     val hasOverlayPermission: Boolean = false,
     val hasAccessibilityGuard: Boolean = false,
     val hasUsageAccessPermission: Boolean = false,
+    val hasAutoTimeEnabled: Boolean = true,
     val isLoaded: Boolean = false,
-)
+) {
+    val isGuardArmed: Boolean
+        get() = FocusGuardEvaluator.isGuardArmed(
+            guardEnabled = preferences.antiBypassGuardEnabled,
+            accessibilityEnabled = hasAccessibilityGuard,
+            usageAccessGranted = hasUsageAccessPermission,
+            autoTimeEnabled = hasAutoTimeEnabled,
+        )
+}
 
 class VesperViewModel(
     application: Application,
@@ -111,10 +121,20 @@ class VesperViewModel(
         state.copy(hasAccessibilityGuard = enabled)
     }.combine(FocusSessionController.usageAccessGranted) { state, granted ->
         state.copy(hasUsageAccessPermission = granted)
+    }.combine(FocusSessionController.autoTimeEnabled) { state, autoTime ->
+        state.copy(hasAutoTimeEnabled = autoTime)
     }.combine(repository.prayerSettings) { state, prayerSettings ->
+        val pinnedTz = FocusWindowEngine.resolvePinnedTimeZone(
+            state.preferences.pinnedTimeZoneId.ifBlank {
+                FocusSessionController.getPinnedTimeZone(appContext).id
+            }
+        )
         state.copy(
             prayerSettings = prayerSettings,
-            prayerSlots = AdhanPrayerCalculator.computeTodaySlots(prayerSettings),
+            prayerSlots = AdhanPrayerCalculator.computeTodaySlots(
+                settings = prayerSettings,
+                timeZone = pinnedTz,
+            ),
         )
     }.combine(_prayerLocationMessage) { state, locationMessage ->
         state.copy(prayerLocationMessage = locationMessage)
@@ -122,7 +142,10 @@ class VesperViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = VesperUiState(
-            prayerSlots = AdhanPrayerCalculator.computeTodaySlots(PrayerSettings()),
+            prayerSlots = AdhanPrayerCalculator.computeTodaySlots(
+                settings = PrayerSettings(),
+                timeZone = FocusSessionController.getPinnedTimeZone(appContext),
+            ),
         ),
     )
 
@@ -166,18 +189,7 @@ class VesperViewModel(
         )
     }
 
-    fun togglePause() {
-        FocusSessionController.togglePause(appContext)
-    }
-
-    fun addFiveMinutes() {
-        FocusSessionController.addFiveMinutes(appContext)
-    }
-
-    fun resetCurrentSession() {
-        FocusSessionController.resetCurrentSession(appContext)
-    }
-
+    /** Kept unwired from the UI. */
     fun endFocusSession() {
         FocusSessionController.endFocusSession(appContext)
     }
@@ -358,13 +370,15 @@ class VesperViewModel(
 
     private suspend fun syncScheduleAlarms() {
         val currentSchedules = repository.schedules.first()
-        FocusScheduleScheduler.syncAllSchedules(appContext, currentSchedules)
+        val pinnedTz = FocusSessionController.getPinnedTimeZone(appContext)
+        FocusScheduleScheduler.syncAllSchedules(appContext, currentSchedules, pinnedTz)
         FocusSessionController.onBootOrAlarmEvent(appContext)
     }
 
     private suspend fun syncPrayerAlarms() {
         val currentPrayerSettings = repository.prayerSettings.first()
-        FocusScheduleScheduler.syncPrayerAlarms(appContext, currentPrayerSettings)
+        val pinnedTz = FocusSessionController.getPinnedTimeZone(appContext)
+        FocusScheduleScheduler.syncPrayerAlarms(appContext, currentPrayerSettings, pinnedTz)
         FocusSessionController.onBootOrAlarmEvent(appContext)
     }
 }

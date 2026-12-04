@@ -18,6 +18,7 @@ import com.example.service.FocusWindowEngine
 import com.example.service.PersistedManualWindow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.TimeZone
 
 private val Context.focusDataStore: DataStore<Preferences> by preferencesDataStore(name = "vesper_focus_prefs")
 
@@ -27,6 +28,7 @@ data class FocusPreferences(
     val dimLockScreen: Boolean = true,
     val autoStartSchedules: Boolean = true,
     val antiBypassGuardEnabled: Boolean = true,
+    val pinnedTimeZoneId: String = "",
     val activeSessionTitle: String = "Deep Work",
     val activeSessionMaxSeconds: Int = 45 * 60,
     val activeSessionRemainingSeconds: Int = 23 * 60 + 40,
@@ -41,18 +43,17 @@ class FocusPreferencesStore(private val context: Context) {
         val DIM_LOCK_SCREEN = booleanPreferencesKey("dim_lock_screen")
         val AUTO_START_SCHEDULES = booleanPreferencesKey("auto_start_schedules")
         val ANTI_BYPASS_GUARD_ENABLED = booleanPreferencesKey("anti_bypass_guard_enabled")
+        val PINNED_TIMEZONE_ID = stringPreferencesKey("pinned_timezone_id")
         val ACTIVE_SESSION_TITLE = stringPreferencesKey("active_session_title")
         val ACTIVE_SESSION_MAX_SECONDS = intPreferencesKey("active_session_max_seconds")
         val ACTIVE_SESSION_REMAINING_SECONDS = intPreferencesKey("active_session_remaining_seconds")
         val ACTIVE_SESSION_UNTIL_LABEL = stringPreferencesKey("active_session_until_label")
         val FOCUS_NOTES_TEXT = stringPreferencesKey("focus_notes_text")
 
-        // Persisted stateless focus window & monotonic clock-tamper anchor
+        // Persisted stateless focus window & always-on monotonic clock-tamper anchor
         val MANUAL_WINDOW_TITLE = stringPreferencesKey("manual_window_title")
         val MANUAL_WINDOW_START_MILLIS = longPreferencesKey("manual_window_start_millis")
         val MANUAL_WINDOW_END_MILLIS = longPreferencesKey("manual_window_end_millis")
-        val MANUAL_WINDOW_PAUSED = booleanPreferencesKey("manual_window_paused")
-        val MANUAL_WINDOW_PAUSED_REMAINING_MILLIS = longPreferencesKey("manual_window_paused_remaining_millis")
         val CLOCK_ANCHOR_WALL_MILLIS = longPreferencesKey("clock_anchor_wall_millis")
         val CLOCK_ANCHOR_ELAPSED_MILLIS = longPreferencesKey("clock_anchor_elapsed_millis")
         val CLOCK_ANCHOR_BOOT_COUNT = intPreferencesKey("clock_anchor_boot_count")
@@ -87,6 +88,7 @@ class FocusPreferencesStore(private val context: Context) {
             dimLockScreen = prefs[Keys.DIM_LOCK_SCREEN] ?: true,
             autoStartSchedules = prefs[Keys.AUTO_START_SCHEDULES] ?: true,
             antiBypassGuardEnabled = prefs[Keys.ANTI_BYPASS_GUARD_ENABLED] ?: true,
+            pinnedTimeZoneId = prefs[Keys.PINNED_TIMEZONE_ID].orEmpty(),
             activeSessionTitle = prefs[Keys.ACTIVE_SESSION_TITLE] ?: "Deep Work",
             activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: (45 * 60),
             activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: (23 * 60 + 40),
@@ -100,8 +102,6 @@ class FocusPreferencesStore(private val context: Context) {
             title = prefs[Keys.MANUAL_WINDOW_TITLE] ?: "Deep Work",
             startTimeMillis = prefs[Keys.MANUAL_WINDOW_START_MILLIS] ?: 0L,
             endTimeMillis = prefs[Keys.MANUAL_WINDOW_END_MILLIS] ?: 0L,
-            isPaused = prefs[Keys.MANUAL_WINDOW_PAUSED] ?: false,
-            pausedRemainingMillis = prefs[Keys.MANUAL_WINDOW_PAUSED_REMAINING_MILLIS] ?: 0L,
             clockAnchorWallMillis = prefs[Keys.CLOCK_ANCHOR_WALL_MILLIS] ?: 0L,
             clockAnchorElapsedMillis = prefs[Keys.CLOCK_ANCHOR_ELAPSED_MILLIS] ?: -1L,
             clockAnchorBootCount = prefs[Keys.CLOCK_ANCHOR_BOOT_COUNT] ?: -1,
@@ -132,13 +132,29 @@ class FocusPreferencesStore(private val context: Context) {
         )
     }
 
+    /**
+     * Ensures a pinned timezone ID is persisted on first run so subsequent device timezone
+     * changes never shift scheduled or prayer windows. Returns the pinned timezone ID.
+     */
+    suspend fun ensurePinnedTimeZoneId(defaultZoneId: String = TimeZone.getDefault().id): String {
+        var resolved = defaultZoneId
+        context.focusDataStore.edit { prefs ->
+            val existing = prefs[Keys.PINNED_TIMEZONE_ID]
+            if (existing.isNullOrBlank()) {
+                prefs[Keys.PINNED_TIMEZONE_ID] = defaultZoneId
+                resolved = defaultZoneId
+            } else {
+                resolved = existing
+            }
+        }
+        return resolved
+    }
+
     suspend fun saveManualWindow(window: PersistedManualWindow) {
         context.focusDataStore.edit { prefs ->
             prefs[Keys.MANUAL_WINDOW_TITLE] = window.title
             prefs[Keys.MANUAL_WINDOW_START_MILLIS] = window.startTimeMillis
             prefs[Keys.MANUAL_WINDOW_END_MILLIS] = window.endTimeMillis
-            prefs[Keys.MANUAL_WINDOW_PAUSED] = window.isPaused
-            prefs[Keys.MANUAL_WINDOW_PAUSED_REMAINING_MILLIS] = window.pausedRemainingMillis
             prefs[Keys.CLOCK_ANCHOR_WALL_MILLIS] = window.clockAnchorWallMillis
             prefs[Keys.CLOCK_ANCHOR_ELAPSED_MILLIS] = window.clockAnchorElapsedMillis
             prefs[Keys.CLOCK_ANCHOR_BOOT_COUNT] = window.clockAnchorBootCount

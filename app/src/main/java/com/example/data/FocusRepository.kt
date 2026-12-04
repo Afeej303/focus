@@ -25,6 +25,8 @@ class FocusRepository(
         prefsStore.saveManualWindow(window)
     }
 
+    suspend fun ensurePinnedTimeZoneId(): String = prefsStore.ensurePinnedTimeZoneId()
+
     suspend fun ensureSeeded() {
         seedMutex.withLock {
             if (dao.getScheduleCount() == 0) {

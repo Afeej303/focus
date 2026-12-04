@@ -160,11 +160,7 @@ fun CustomTimersScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (uiState.timer.isPaused) {
-                                stringResource(R.string.overlay_session_paused)
-                            } else {
-                                uiState.timer.untilLabel
-                            },
+                            text = uiState.timer.untilLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = VesperOnSurfaceVariant,
                         )

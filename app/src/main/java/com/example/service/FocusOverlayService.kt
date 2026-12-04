@@ -94,6 +94,7 @@ class FocusOverlayService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var notificationUpdateJob: Job? = null
     private var passThroughJob: Job? = null
+    private var screenInteractiveJob: Job? = null
 
     private var windowManager: WindowManager? = null
     private var overlayRoot: OverlayRootFrameLayout? = null
@@ -154,6 +155,7 @@ class FocusOverlayService : Service() {
         isRunning = false
         notificationUpdateJob?.cancel()
         passThroughJob?.cancel()
+        screenInteractiveJob?.cancel()
         removeOverlayWindow()
         serviceScope.cancel()
         super.onDestroy()
@@ -184,6 +186,13 @@ class FocusOverlayService : Service() {
         passThroughJob = serviceScope.launch {
             FocusSessionController.allowedAppPassThrough.collectLatest { passThroughApp ->
                 updateOverlayWindowMode(compactPill = passThroughApp != null)
+            }
+        }
+
+        screenInteractiveJob?.cancel()
+        screenInteractiveJob = serviceScope.launch {
+            FocusSessionController.isScreenInteractive.collectLatest { interactive ->
+                overlayLifecycleOwner?.setScreenInteractive(interactive)
             }
         }
     }
@@ -251,6 +260,7 @@ class FocusOverlayService : Service() {
                     )
                 )
                 val passThroughApp by FocusSessionController.allowedAppPassThrough.collectAsState()
+                val isScreenInteractive by FocusSessionController.isScreenInteractive.collectAsState()
 
                 CompositionLocalProvider(
                     LocalOnBackPressedDispatcherOwner provides lifecycleOwner,
@@ -275,10 +285,8 @@ class FocusOverlayService : Service() {
                                     uiState = uiState,
                                     hasOverlayPermission = true,
                                     isSystemOverlayWindow = true,
+                                    isScreenInteractive = isScreenInteractive,
                                     onStartFocus = { FocusSessionController.startCurrentPreviewSession(this@FocusOverlayService) },
-                                    onTogglePause = { FocusSessionController.togglePause(this@FocusOverlayService) },
-                                    onAddFiveMinutes = { FocusSessionController.addFiveMinutes(this@FocusOverlayService) },
-                                    onResetTimer = { FocusSessionController.resetCurrentSession(this@FocusOverlayService) },
                                     onSaveNotes = { text ->
                                         serviceScope.launch(Dispatchers.IO) {
                                             repo.saveFocusNotes(text)
@@ -337,7 +345,6 @@ class FocusOverlayService : Service() {
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -355,8 +362,7 @@ class FocusOverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -468,6 +474,16 @@ class FocusOverlayService : Service() {
 
         fun handleLifecycleEvent(event: Lifecycle.Event) {
             lifecycleRegistry.handleLifecycleEvent(event)
+        }
+
+        fun setScreenInteractive(interactive: Boolean) {
+            val current = lifecycleRegistry.currentState
+            if (!current.isAtLeast(Lifecycle.State.STARTED)) return
+            if (interactive && current != Lifecycle.State.RESUMED) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            } else if (!interactive && current == Lifecycle.State.RESUMED) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            }
         }
 
         fun destroy() {

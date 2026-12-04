@@ -535,4 +535,313 @@ class ExampleUnitTest {
             )
         }
     }
+
+    @Test
+    fun isFocusActiveNow_clockMovedForwardBeforeWindowCannotBypassScheduledWindow() {
+        val tz = TimeZone.getTimeZone("UTC")
+        // Monday 2026-06-15, scheduled 10:00 - 11:00 UTC
+        val schedule = FocusScheduleEntity(
+            id = 20L,
+            label = "Midday Lock",
+            hour24 = 10,
+            minute = 0,
+            durationMinutes = 60,
+            daysMask = "0",
+            isEnabled = true,
+        )
+
+        val t0900 = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.JUNE, 15, 9, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val anchor0 = com.example.service.PersistedManualWindow(
+            clockAnchorWallMillis = t0900,
+            clockAnchorElapsedMillis = 100_000L,
+            clockAnchorBootCount = 4,
+        )
+
+        // Untampered check at 09:05 (5 real minutes later) refreshes the persistent anchor even though no window is active
+        val t0905 = t0900 + 5 * 60_000L
+        val elapsed0905 = 100_000L + 5 * 60_000L
+        val eval0905 = com.example.service.FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = t0905,
+            nowElapsedMillis = elapsed0905,
+            manualWindow = anchor0,
+            schedules = listOf(schedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 4,
+            timeZone = tz,
+        )
+        assertFalse(eval0905.isActive)
+        assertFalse(eval0905.clock.tampered)
+        val refreshedAnchor = com.example.service.FocusWindowEngine.refreshAnchorIfUntampered(
+            current = anchor0,
+            clock = eval0905.clock,
+            nowWallMillis = t0905,
+            nowElapsedMillis = elapsed0905,
+            currentBootCount = 4,
+        )
+        assertEquals(t0905, refreshedAnchor.clockAnchorWallMillis)
+
+        // At 09:10 real time (before window starts), user jumps device clock FORWARD to 11:30
+        val spoofed1130 = t0900 + 150 * 60_000L
+        val elapsed0910 = 100_000L + 10 * 60_000L
+        val eval0910 = com.example.service.FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = spoofed1130,
+            nowElapsedMillis = elapsed0910,
+            manualWindow = refreshedAnchor,
+            schedules = listOf(schedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 4,
+            timeZone = tz,
+        )
+        assertTrue("Pre-window forward clock jump must be detected", eval0910.clock.tampered)
+        assertFalse("Real time is 09:10 so 10:00 window is not active yet", eval0910.isActive)
+        val anchorAfterTamper = com.example.service.FocusWindowEngine.refreshAnchorIfUntampered(
+            current = refreshedAnchor,
+            clock = eval0910.clock,
+            nowWallMillis = spoofed1130,
+            nowElapsedMillis = elapsed0910,
+            currentBootCount = 4,
+        )
+        // Anchor must NOT be overwritten when tampered
+        assertEquals(t0905, anchorAfterTamper.clockAnchorWallMillis)
+
+        // 55 real minutes later (real time 10:05, spoofed device wall clock 12:25):
+        // window MUST activate on schedule despite clock having been jumped past 11:00 earlier!
+        val spoofed1225 = spoofed1130 + 55 * 60_000L
+        val elapsed1005 = elapsed0910 + 55 * 60_000L
+        val eval1005 = com.example.service.FocusWindowEngine.evaluateActiveWindow(
+            nowWallMillis = spoofed1225,
+            nowElapsedMillis = elapsed1005,
+            manualWindow = anchorAfterTamper,
+            schedules = listOf(schedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 4,
+            timeZone = tz,
+        )
+        assertTrue("10:00-11:00 window must activate at real time 10:05 even with spoofed wall clock", eval1005.isActive)
+        assertEquals("Midday Lock", eval1005.activeWindow?.title)
+    }
+
+    @Test
+    fun isFocusActiveNow_timezoneChangedBeforeWindowDoesNotMovePinnedWindow() {
+        val originalDefault = TimeZone.getDefault()
+        try {
+            val pinnedTzId = "Asia/Riyadh" // UTC+3
+            val pinnedTz = com.example.service.FocusWindowEngine.resolvePinnedTimeZone(pinnedTzId)
+            // Monday 2026-06-15 22:00 - 23:00 in pinned timezone (Asia/Riyadh)
+            val schedule = FocusScheduleEntity(
+                id = 21L,
+                label = "Pinned Evening Lock",
+                hour24 = 22,
+                minute = 0,
+                durationMinutes = 60,
+                daysMask = "0",
+                isEnabled = true,
+            )
+
+            // User changes device timezone to America/Los_Angeles (UTC-7 in June) before the window
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
+
+            // 22:15 in Asia/Riyadh (12:15 in Los Angeles): MUST still be active under pinned timezone
+            val riyadh2215 = Calendar.getInstance(pinnedTz).apply {
+                set(2026, Calendar.JUNE, 15, 22, 15, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            assertTrue(
+                "Changing device timezone must not shift the pinned window",
+                com.example.service.FocusWindowEngine.isFocusActiveNow(
+                    nowWallMillis = riyadh2215,
+                    nowElapsedMillis = 500_000L,
+                    manualWindow = com.example.service.PersistedManualWindow(),
+                    schedules = listOf(schedule),
+                    autoStartSchedules = true,
+                    prayerSettings = PrayerSettings(enabled = false),
+                    timeZone = pinnedTz,
+                ),
+            )
+
+            // 22:15 in America/Los_Angeles (08:15 next morning in Riyadh): MUST NOT trigger pinned window
+            val la2215 = Calendar.getInstance(TimeZone.getTimeZone("America/Los_Angeles")).apply {
+                set(2026, Calendar.JUNE, 15, 22, 15, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            assertFalse(
+                "Device local 22:15 after timezone change must not trigger pinned Asia/Riyadh window",
+                com.example.service.FocusWindowEngine.isFocusActiveNow(
+                    nowWallMillis = la2215,
+                    nowElapsedMillis = 600_000L,
+                    manualWindow = com.example.service.PersistedManualWindow(),
+                    schedules = listOf(schedule),
+                    autoStartSchedules = true,
+                    prayerSettings = PrayerSettings(enabled = false),
+                    timeZone = pinnedTz,
+                ),
+            )
+        } finally {
+            TimeZone.setDefault(originalDefault)
+        }
+    }
+
+    @Test
+    fun focusGuard_autoTimeOffTreatsGuardAsNotArmed() {
+        assertFalse(
+            FocusGuardEvaluator.isGuardArmed(
+                guardEnabled = true,
+                accessibilityEnabled = true,
+                usageAccessGranted = true,
+                autoTimeEnabled = false,
+            ),
+        )
+        assertTrue(
+            FocusGuardEvaluator.isGuardArmed(
+                guardEnabled = true,
+                accessibilityEnabled = true,
+                usageAccessGranted = false,
+                autoTimeEnabled = true,
+            ),
+        )
+    }
+
+    @Test
+    fun boundaryCache_reusesCachedResultUntilBoundaryThenRecomputesOnBoundarySettingsOrClockChange() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val cache = com.example.service.FocusWindowBoundaryCache()
+        val schedule = FocusScheduleEntity(
+            id = 30L,
+            label = "Cached Block",
+            hour24 = 10,
+            minute = 0,
+            durationMinutes = 60,
+            daysMask = "0", // Monday
+            isEnabled = true,
+        )
+
+        val t0930 = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.JUNE, 15, 9, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val t1000 = t0930 + 30 * 60_000L
+        val t1100 = t1000 + 60 * 60_000L
+
+        val anchor = com.example.service.PersistedManualWindow(
+            clockAnchorWallMillis = t0930,
+            clockAnchorElapsedMillis = 100_000L,
+            clockAnchorBootCount = 2,
+        )
+
+        // 1. Initial call at 09:30 computes and sets nextBoundary = 10:00
+        val first = cache.evaluate(
+            nowWallMillis = t0930,
+            nowElapsedMillis = 100_000L,
+            manualWindow = anchor,
+            schedules = listOf(schedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 2,
+            timeZone = tz,
+        )
+        assertFalse(first.isActive)
+        assertFalse(first.fromCache)
+        assertEquals(t1000, first.nextBoundaryMillis)
+        assertEquals(1, cache.recomputationCount)
+
+        // 2. Subsequent calls before 10:00 hit cache with zero extra recomputations
+        val at0945 = cache.evaluate(
+            nowWallMillis = t0930 + 15 * 60_000L,
+            nowElapsedMillis = 100_000L + 15 * 60_000L,
+            manualWindow = anchor,
+            schedules = listOf(schedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 2,
+            timeZone = tz,
+        )
+        assertFalse(at0945.isActive)
+        assertTrue("Expected cache hit before boundary", at0945.fromCache)
+        assertEquals(1, cache.recomputationCount)
+
+        // 3. Crossing the 10:00 start boundary forces recomputation and caches until 11:00
+        val at1000 = cache.evaluate(
+            nowWallMillis = t1000,
+            nowElapsedMillis = 100_000L + 30 * 60_000L,
+            manualWindow = anchor,
+            schedules = listOf(schedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 2,
+            timeZone = tz,
+        )
+        assertTrue(at1000.isActive)
+        assertFalse(at1000.fromCache)
+        assertEquals(t1100, at1000.nextBoundaryMillis)
+        assertEquals(2, cache.recomputationCount)
+
+        // 4. Mid-window check at 10:20 hits cache
+        val at1020 = cache.evaluate(
+            nowWallMillis = t1000 + 20 * 60_000L,
+            nowElapsedMillis = 100_000L + 50 * 60_000L,
+            manualWindow = anchor,
+            schedules = listOf(schedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 2,
+            timeZone = tz,
+        )
+        assertTrue(at1020.isActive)
+        assertTrue("Expected cache hit mid-window", at1020.fromCache)
+        assertEquals(2, cache.recomputationCount)
+
+        // 5. Settings change forces recomputation
+        val updatedSchedule = schedule.copy(durationMinutes = 90)
+        val afterSettingsChange = cache.evaluate(
+            nowWallMillis = t1000 + 21 * 60_000L,
+            nowElapsedMillis = 100_000L + 51 * 60_000L,
+            manualWindow = anchor,
+            schedules = listOf(updatedSchedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 2,
+            timeZone = tz,
+        )
+        assertTrue(afterSettingsChange.isActive)
+        assertFalse("Settings change must bypass cache", afterSettingsChange.fromCache)
+        assertEquals(t1000 + 90 * 60_000L, afterSettingsChange.nextBoundaryMillis)
+        assertEquals(3, cache.recomputationCount)
+
+        // 6. Clock tamper forces recomputation and keeps window active
+        val afterClockJump = cache.evaluate(
+            nowWallMillis = t1000 + 5 * 60 * 60_000L, // jumped 5 hours ahead
+            nowElapsedMillis = 100_000L + 52 * 60_000L, // only 22 min into window
+            manualWindow = anchor,
+            schedules = listOf(updatedSchedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 2,
+            timeZone = tz,
+        )
+        assertTrue(afterClockJump.isActive)
+        assertTrue(afterClockJump.clock.tampered)
+        assertFalse("Clock jump must bypass cache", afterClockJump.fromCache)
+        assertEquals(4, cache.recomputationCount)
+
+        // 7. Passing end boundary (11:30) with untampered clock recomputes to inactive
+        val afterEnd = cache.evaluate(
+            nowWallMillis = t1000 + 90 * 60_000L,
+            nowElapsedMillis = 100_000L + 120 * 60_000L,
+            manualWindow = anchor,
+            schedules = listOf(updatedSchedule),
+            autoStartSchedules = true,
+            prayerSettings = PrayerSettings(enabled = false),
+            currentBootCount = 2,
+            timeZone = tz,
+        )
+        assertFalse(afterEnd.isActive)
+        assertFalse(afterEnd.fromCache)
+        assertEquals(5, cache.recomputationCount)
+    }
 }

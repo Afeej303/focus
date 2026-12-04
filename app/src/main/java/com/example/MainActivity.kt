@@ -132,6 +132,10 @@ fun VesperFocusApp(
         openUsageAccessSettings(context)
     }
 
+    val openAutoTimeDateSettings: () -> Unit = {
+        openDateTimeSettings(context)
+    }
+
     // Refresh overlay & anti-bypass guard permissions and restore full-screen lock whenever returning
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -209,9 +213,6 @@ fun VesperFocusApp(
                         ensureNotificationPermission()
                         viewModel.startCurrentPreviewSession()
                     },
-                    onTogglePause = viewModel::togglePause,
-                    onAddFiveMinutes = viewModel::addFiveMinutes,
-                    onResetTimer = viewModel::resetCurrentSession,
                     onSaveNotes = viewModel::saveFocusNotes,
                     onSelectAmbientTrack = viewModel::selectAmbientTrack,
                     onOpenRules = { navigateToTab(VesperNavRoutes.ROUTE_RULES) },
@@ -297,6 +298,7 @@ fun VesperFocusApp(
                     onToggleAntiBypassGuard = viewModel::setAntiBypassGuardEnabled,
                     onRequestAccessibilityGuard = openAccessibilityGuardSettings,
                     onRequestUsageAccess = openUsageAccessGuardSettings,
+                    onRequestAutoTimeSettings = openAutoTimeDateSettings,
                 )
             }
         }
@@ -337,4 +339,11 @@ private fun openUsageAccessSettings(context: Context) {
         }
         runCatching { context.startActivity(fallback) }
     }
+}
+
+private fun openDateTimeSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_DATE_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
 }

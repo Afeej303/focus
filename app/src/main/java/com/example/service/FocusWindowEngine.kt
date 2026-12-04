@@ -23,23 +23,19 @@ data class ActiveFocusWindow(
     val startTimeMillis: Long,
     val endTimeMillis: Long,
     val source: FocusWindowSource,
-    val isPaused: Boolean = false,
-    val pausedRemainingMillis: Long? = null,
 ) {
     val durationMillis: Long
         get() = (endTimeMillis - startTimeMillis).coerceAtLeast(1_000L)
 }
 
 /**
- * Persisted DataStore state for a manual focus window and the monotonic clock anchor
- * used to detect wall-clock tampering during any active focus window.
+ * Persisted DataStore state for a manual focus window and the always-on monotonic clock anchor
+ * used to detect wall-clock tampering before or during any focus window.
  */
 data class PersistedManualWindow(
     val title: String = "Deep Work",
     val startTimeMillis: Long = 0L,
     val endTimeMillis: Long = 0L,
-    val isPaused: Boolean = false,
-    val pausedRemainingMillis: Long = 0L,
     val clockAnchorWallMillis: Long = 0L,
     val clockAnchorElapsedMillis: Long = -1L,
     val clockAnchorBootCount: Int = -1,
@@ -61,15 +57,145 @@ data class ClockEvaluation(
 data class FocusWindowEvaluation(
     val activeWindow: ActiveFocusWindow?,
     val clock: ClockEvaluation,
+    val nextBoundaryMillis: Long = Long.MAX_VALUE,
+    val fromCache: Boolean = false,
 ) {
     val isActive: Boolean
         get() = activeWindow != null
 }
 
 /**
+ * Caches the resolved active focus window and the next boundary timestamp (earliest future
+ * start or end across manual windows, enabled schedules, and enabled prayer windows) so
+ * repeated evaluations between boundaries avoid recomputing Adhan astronomical times and
+ * schedule projections.
+ *
+ * Automatically recomputes whenever:
+ * - Effective time passes [nextBoundaryMillis] or moves earlier than the cached span
+ * - Clock tampering or reboot is detected
+ * - Schedules, prayer settings, manual window bounds, or pinned timezone change
+ * - [invalidate] is called explicitly (e.g., on clock/timezone broadcast or settings update)
+ */
+class FocusWindowBoundaryCache {
+
+    private data class CacheKey(
+        val manualTitle: String,
+        val manualStartMillis: Long,
+        val manualEndMillis: Long,
+        val dismissedUntilMillis: Long,
+        val schedules: List<FocusScheduleEntity>,
+        val autoStartSchedules: Boolean,
+        val prayerSettings: PrayerSettings,
+        val timeZoneId: String,
+    )
+
+    private data class CachedEntry(
+        val key: CacheKey,
+        val validFromMillis: Long,
+        val nextBoundaryMillis: Long,
+        val activeWindow: ActiveFocusWindow?,
+    )
+
+    private val lock = Any()
+
+    @Volatile
+    private var entry: CachedEntry? = null
+
+    @Volatile
+    var recomputationCount: Int = 0
+        private set
+
+    fun invalidate() {
+        synchronized(lock) {
+            entry = null
+        }
+    }
+
+    fun evaluate(
+        nowWallMillis: Long,
+        nowElapsedMillis: Long,
+        manualWindow: PersistedManualWindow,
+        schedules: List<FocusScheduleEntity>,
+        autoStartSchedules: Boolean,
+        prayerSettings: PrayerSettings,
+        currentBootCount: Int = -1,
+        timeZone: TimeZone,
+    ): FocusWindowEvaluation {
+        val clock = FocusWindowEngine.evaluateClock(
+            nowWallMillis = nowWallMillis,
+            nowElapsedMillis = nowElapsedMillis,
+            anchorWallMillis = manualWindow.clockAnchorWallMillis,
+            anchorElapsedMillis = manualWindow.clockAnchorElapsedMillis,
+            anchorBootCount = manualWindow.clockAnchorBootCount,
+            currentBootCount = currentBootCount,
+        )
+        val effectiveNow = clock.effectiveNowMillis
+        val key = CacheKey(
+            manualTitle = manualWindow.title,
+            manualStartMillis = manualWindow.startTimeMillis,
+            manualEndMillis = manualWindow.endTimeMillis,
+            dismissedUntilMillis = manualWindow.dismissedUntilMillis,
+            schedules = schedules,
+            autoStartSchedules = autoStartSchedules,
+            prayerSettings = prayerSettings,
+            timeZoneId = timeZone.id,
+        )
+
+        synchronized(lock) {
+            val cached = entry
+            if (cached != null &&
+                cached.key == key &&
+                !clock.tampered &&
+                !clock.rebooted &&
+                effectiveNow >= cached.validFromMillis &&
+                effectiveNow < cached.nextBoundaryMillis
+            ) {
+                return FocusWindowEvaluation(
+                    activeWindow = cached.activeWindow,
+                    clock = clock,
+                    nextBoundaryMillis = cached.nextBoundaryMillis,
+                    fromCache = true,
+                )
+            }
+
+            val computed = FocusWindowEngine.computeWindowAndNextBoundary(
+                effectiveNow = effectiveNow,
+                manualWindow = manualWindow,
+                schedules = schedules,
+                autoStartSchedules = autoStartSchedules,
+                prayerSettings = prayerSettings,
+                timeZone = timeZone,
+            )
+            recomputationCount += 1
+
+            // Only store cache when clock is untampered so tampered ticks always re-verify
+            // against monotonic anchor boundaries.
+            if (!clock.tampered) {
+                entry = CachedEntry(
+                    key = key,
+                    validFromMillis = effectiveNow,
+                    nextBoundaryMillis = computed.second,
+                    activeWindow = computed.first,
+                )
+            } else {
+                entry = null
+            }
+
+            return FocusWindowEvaluation(
+                activeWindow = computed.first,
+                clock = clock,
+                nextBoundaryMillis = computed.second,
+                fromCache = false,
+            )
+        }
+    }
+}
+
+/**
  * Pure, stateless window evaluator that determines whether focus enforcement is active
- * at a given instant by comparing the clock (with monotonic tamper protection) against
- * all enabled schedules, prayer windows, and the persisted manual session.
+ * at a given instant by comparing the clock (with always-on monotonic tamper protection and
+ * a pinned timezone) against all enabled schedules, prayer windows, and the persisted
+ * manual session.
  */
 object FocusWindowEngine {
 
@@ -78,6 +204,13 @@ object FocusWindowEngine {
 
     /** Tolerance before wall-clock vs elapsedRealtime divergence is treated as clock tampering. */
     const val CLOCK_TAMPER_TOLERANCE_MS: Long = 60_000L
+
+    private const val MAX_CACHE_SPAN_MS: Long = 12 * 60 * 60_000L
+
+    fun resolvePinnedTimeZone(pinnedTimeZoneId: String?): TimeZone {
+        val clean = pinnedTimeZoneId?.trim().orEmpty()
+        return if (clean.isNotEmpty()) TimeZone.getTimeZone(clean) else TimeZone.getDefault()
+    }
 
     /**
      * Evaluates wall clock vs monotonic [nowElapsedMillis] relative to a previously stored
@@ -88,7 +221,7 @@ object FocusWindowEngine {
      *   so [nowWallMillis] is used and [ClockEvaluation.rebooted] is set to true for re-anchoring.
      * - Within the same boot, if `|wallDelta - elapsedDelta| > toleranceMs`, wall-clock tampering
      *   is detected and [effectiveNowMillis] is computed monotonically from the anchor as
-     *   `anchorWallMillis + elapsedDelta`, keeping active windows locked until their original end.
+     *   `anchorWallMillis + elapsedDelta`, ignoring the spoofed device wall clock.
      */
     fun evaluateClock(
         nowWallMillis: Long,
@@ -136,6 +269,26 @@ object FocusWindowEngine {
     }
 
     /**
+     * Refreshes the persisted monotonic clock anchor whenever no tampering is detected (or on
+     * first observation / after reboot), preserving the existing anchor if tampering is active
+     * and never clearing the anchor when a window ends.
+     */
+    fun refreshAnchorIfUntampered(
+        current: PersistedManualWindow,
+        clock: ClockEvaluation,
+        nowWallMillis: Long,
+        nowElapsedMillis: Long,
+        currentBootCount: Int,
+    ): PersistedManualWindow {
+        if (clock.tampered) return current
+        return current.copy(
+            clockAnchorWallMillis = nowWallMillis,
+            clockAnchorElapsedMillis = nowElapsedMillis,
+            clockAnchorBootCount = currentBootCount,
+        )
+    }
+
+    /**
      * Stateless check answering whether ANY focus window (manual, enabled schedule, or
      * enabled Islamic prayer window) is currently active at the given clock instant.
      */
@@ -161,8 +314,9 @@ object FocusWindowEngine {
 
     /**
      * Evaluates all candidate windows (persisted manual session, all enabled schedules, and all
-     * enabled prayer windows — checking both yesterday and today so midnight-crossing windows
-     * up to 24 hours are always detected) and returns the active window with the latest end time.
+     * enabled prayer windows — checking yesterday, today, and tomorrow in [timeZone] so
+     * midnight-crossing windows up to 24 hours and upcoming boundaries are always exact) and
+     * returns the active window with the latest end time plus the next boundary timestamp.
      */
     fun evaluateActiveWindow(
         nowWallMillis: Long,
@@ -182,37 +336,56 @@ object FocusWindowEngine {
             anchorBootCount = manualWindow.clockAnchorBootCount,
             currentBootCount = currentBootCount,
         )
-        val effectiveNow = clock.effectiveNowMillis
+        val (activeWindow, nextBoundaryMillis) = computeWindowAndNextBoundary(
+            effectiveNow = clock.effectiveNowMillis,
+            manualWindow = manualWindow,
+            schedules = schedules,
+            autoStartSchedules = autoStartSchedules,
+            prayerSettings = prayerSettings,
+            timeZone = timeZone,
+        )
+        return FocusWindowEvaluation(
+            activeWindow = activeWindow,
+            clock = clock,
+            nextBoundaryMillis = nextBoundaryMillis,
+            fromCache = false,
+        )
+    }
+
+    internal fun computeWindowAndNextBoundary(
+        effectiveNow: Long,
+        manualWindow: PersistedManualWindow,
+        schedules: List<FocusScheduleEntity>,
+        autoStartSchedules: Boolean,
+        prayerSettings: PrayerSettings,
+        timeZone: TimeZone,
+    ): Pair<ActiveFocusWindow?, Long> {
         val candidates = mutableListOf<ActiveFocusWindow>()
+        var nextBoundary = effectiveNow + MAX_CACHE_SPAN_MS
+
+        fun considerBoundary(timestampMillis: Long) {
+            if (timestampMillis > effectiveNow && timestampMillis < nextBoundary) {
+                nextBoundary = timestampMillis
+            }
+        }
 
         // 1. Persisted manual focus window
         if (manualWindow.hasActiveManualBounds) {
-            if (manualWindow.isPaused && manualWindow.pausedRemainingMillis > 0L) {
-                val endFromPause = effectiveNow + manualWindow.pausedRemainingMillis
-                candidates.add(
-                    ActiveFocusWindow(
-                        title = manualWindow.title.ifBlank { "Deep Work" },
-                        startTimeMillis = manualWindow.startTimeMillis,
-                        endTimeMillis = maxOf(manualWindow.endTimeMillis, endFromPause),
-                        source = FocusWindowSource.MANUAL,
-                        isPaused = true,
-                        pausedRemainingMillis = manualWindow.pausedRemainingMillis,
-                    )
-                )
-            } else if (effectiveNow >= manualWindow.startTimeMillis && effectiveNow < manualWindow.endTimeMillis) {
+            considerBoundary(manualWindow.startTimeMillis)
+            considerBoundary(manualWindow.endTimeMillis)
+            if (effectiveNow >= manualWindow.startTimeMillis && effectiveNow < manualWindow.endTimeMillis) {
                 candidates.add(
                     ActiveFocusWindow(
                         title = manualWindow.title.ifBlank { "Deep Work" },
                         startTimeMillis = manualWindow.startTimeMillis,
                         endTimeMillis = manualWindow.endTimeMillis,
                         source = FocusWindowSource.MANUAL,
-                        isPaused = false,
                     )
                 )
             }
         }
 
-        // 2. Enabled recurring schedules (check yesterday and today to support crossing midnight)
+        // 2. Enabled recurring schedules (check yesterday, today, and tomorrow in pinned timeZone)
         if (autoStartSchedules) {
             val baseCal = Calendar.getInstance(timeZone).apply {
                 timeInMillis = effectiveNow
@@ -222,7 +395,7 @@ object FocusWindowEngine {
                 .forEach { schedule ->
                     val durationMinutes = schedule.durationMinutes.coerceIn(1, MAX_WINDOW_MINUTES)
                     val durationMillis = durationMinutes * 60_000L
-                    for (dayOffset in -1..0) {
+                    for (dayOffset in -1..1) {
                         val probe = (baseCal.clone() as Calendar).apply {
                             add(Calendar.DAY_OF_YEAR, dayOffset)
                             set(Calendar.HOUR_OF_DAY, schedule.hour24.coerceIn(0, 23))
@@ -235,6 +408,10 @@ object FocusWindowEngine {
 
                         val startMillis = probe.timeInMillis
                         val endMillis = startMillis + durationMillis
+                        if (endMillis > manualWindow.dismissedUntilMillis) {
+                            considerBoundary(startMillis)
+                            considerBoundary(endMillis)
+                        }
                         if (effectiveNow >= startMillis && effectiveNow < endMillis &&
                             endMillis > manualWindow.dismissedUntilMillis
                         ) {
@@ -251,13 +428,13 @@ object FocusWindowEngine {
                 }
         }
 
-        // 3. Enabled Islamic prayer windows (check yesterday and today to support crossing midnight)
+        // 3. Enabled Islamic prayer windows (check yesterday, today, and tomorrow in pinned timeZone)
         if (prayerSettings.enabled) {
             val baseCal = Calendar.getInstance(timeZone).apply {
                 timeInMillis = effectiveNow
             }
             val offsetMillis = prayerSettings.offsetMinutes.coerceIn(-15, 15) * 60_000L
-            for (dayOffset in -1..0) {
+            for (dayOffset in -1..1) {
                 val probe = (baseCal.clone() as Calendar).apply {
                     add(Calendar.DAY_OF_YEAR, dayOffset)
                 }
@@ -270,6 +447,10 @@ object FocusWindowEngine {
                     val durationMinutes = prayerSettings.durationFor(prayer, isFriday)
                         .coerceIn(1, MAX_WINDOW_MINUTES)
                     val endMillis = startMillis + durationMinutes * 60_000L
+                    if (endMillis > manualWindow.dismissedUntilMillis) {
+                        considerBoundary(startMillis)
+                        considerBoundary(endMillis)
+                    }
                     if (effectiveNow >= startMillis && effectiveNow < endMillis &&
                         endMillis > manualWindow.dismissedUntilMillis
                     ) {
@@ -286,20 +467,8 @@ object FocusWindowEngine {
             }
         }
 
-        if (candidates.isEmpty()) {
-            return FocusWindowEvaluation(activeWindow = null, clock = clock)
-        }
-
-        // Prefer active (unpaused) windows over paused ones; among them pick the latest end time
-        // so overlapping sessions (e.g., prayer inside a long scheduled window) never end early.
-        val unpaused = candidates.filterNot { it.isPaused }
-        val selected = if (unpaused.isNotEmpty()) {
-            unpaused.maxBy { it.endTimeMillis }
-        } else {
-            candidates.maxBy { it.endTimeMillis }
-        }
-
-        return FocusWindowEvaluation(activeWindow = selected, clock = clock)
+        val selected = candidates.maxByOrNull { it.endTimeMillis }
+        return selected to nextBoundary
     }
 
     /**
@@ -310,11 +479,7 @@ object FocusWindowEngine {
         window: ActiveFocusWindow,
         effectiveNowMillis: Long,
     ): Int {
-        val remainingMillis = if (window.isPaused && window.pausedRemainingMillis != null) {
-            window.pausedRemainingMillis
-        } else {
-            window.endTimeMillis - effectiveNowMillis
-        }
+        val remainingMillis = window.endTimeMillis - effectiveNowMillis
         if (remainingMillis <= 0L) return 0
         return ((remainingMillis + 999L) / 1_000L).toInt()
     }

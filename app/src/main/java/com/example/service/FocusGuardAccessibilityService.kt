@@ -19,6 +19,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         isRunning = true
         FocusSessionController.onProcessStart(applicationContext)
+        FocusSessionController.onAccessibilityGuardStateChanged(applicationContext, running = true)
         FocusSessionController.refreshGuardPermissions(applicationContext)
     }
 
@@ -53,12 +54,14 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         isRunning = false
+        FocusSessionController.onAccessibilityGuardStateChanged(applicationContext, running = false)
         FocusSessionController.refreshGuardPermissions(applicationContext)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         isRunning = false
+        FocusSessionController.onAccessibilityGuardStateChanged(applicationContext, running = false)
         FocusSessionController.refreshGuardPermissions(applicationContext)
         super.onDestroy()
     }
