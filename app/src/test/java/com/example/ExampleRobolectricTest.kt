@@ -3,6 +3,8 @@ package com.example
 import android.app.AlarmManager
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -294,15 +296,22 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun timeLockSetupDialog_showsSettingsUnavailableAndQuickSettingsNotice() {
+    fun timeLockSetupDialog_blockSettingsCheckboxDefaultsOffAndCanBeCheckedManually() {
         var activatedDays: Int? = null
+        var activatedBlockSettings: Boolean? = null
 
         composeRule.setContent {
             VesperFocusTheme {
                 TimeLockSetupDialog(
                     onDismiss = {},
-                    onActivatePassword = { days, _ -> activatedDays = days },
-                    onActivateNoEarlyUnlock = { days -> activatedDays = days },
+                    onActivatePassword = { days, _, blockSettings ->
+                        activatedDays = days
+                        activatedBlockSettings = blockSettings
+                    },
+                    onActivateNoEarlyUnlock = { days, blockSettings ->
+                        activatedDays = days
+                        activatedBlockSettings = blockSettings
+                    },
                     isTimeLockActive = false,
                     isAutoTimeEnabled = true,
                     isAccessibilityServiceRunning = true,
@@ -311,14 +320,20 @@ class ExampleRobolectricTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("time_lock_setup_settings_notice").assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_block_settings_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_block_settings_checkbox").assertIsOff()
+
+        // Manually checking enables blocking Android Settings and reveals the Quick Settings notice
+        composeRule.onNodeWithTag("time_lock_setup_block_settings_checkbox").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("time_lock_setup_block_settings_checkbox").assertIsOn()
         composeRule.onNodeWithText("Quick Settings", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("time_lock_setup_strict_lock_toggle").assertDoesNotExist()
 
         composeRule.onNodeWithTag("time_lock_mode_no_early").performClick()
         composeRule.onNodeWithTag("time_lock_confirm_activate").performClick()
         composeRule.waitForIdle()
         assertEquals(7, activatedDays)
+        assertEquals(true, activatedBlockSettings)
     }
 
     @Test

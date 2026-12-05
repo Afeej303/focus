@@ -92,6 +92,7 @@ class FocusPreferencesStore(private val context: Context) {
         val TIME_LOCK_ITERATIONS = intPreferencesKey("time_lock_iterations")
         val TIME_LOCK_FAILED_ATTEMPTS = intPreferencesKey("time_lock_failed_attempts")
         val TIME_LOCK_LOCKOUT_UNTIL_MILLIS = longPreferencesKey("time_lock_lockout_until_millis")
+        val TIME_LOCK_BLOCK_SETTINGS = booleanPreferencesKey("time_lock_block_settings")
     }
 
     val preferencesFlow: Flow<FocusPreferences> = context.focusDataStore.data.map { prefs ->
@@ -121,6 +122,7 @@ class FocusPreferencesStore(private val context: Context) {
             passwordIterations = prefs[Keys.TIME_LOCK_ITERATIONS] ?: TimeLockEngine.DEFAULT_PBKDF2_ITERATIONS,
             failedAttempts = prefs[Keys.TIME_LOCK_FAILED_ATTEMPTS] ?: 0,
             lockoutUntilMillis = prefs[Keys.TIME_LOCK_LOCKOUT_UNTIL_MILLIS] ?: 0L,
+            blockSettings = prefs[Keys.TIME_LOCK_BLOCK_SETTINGS] ?: false,
         )
     }
 
@@ -234,6 +236,7 @@ class FocusPreferencesStore(private val context: Context) {
             prefs[Keys.TIME_LOCK_ITERATIONS] = state.passwordIterations
             prefs[Keys.TIME_LOCK_FAILED_ATTEMPTS] = state.failedAttempts
             prefs[Keys.TIME_LOCK_LOCKOUT_UNTIL_MILLIS] = state.lockoutUntilMillis
+            prefs[Keys.TIME_LOCK_BLOCK_SETTINGS] = state.blockSettings
         }
     }
 

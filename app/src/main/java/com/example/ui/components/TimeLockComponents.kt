@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -211,7 +213,13 @@ fun TimeLockCard(
 
         if (isActive) {
             Text(
-                text = stringResource(R.string.time_lock_active_policy_note),
+                text = stringResource(
+                    if (timeLockState.blockSettings) {
+                        R.string.time_lock_active_policy_note_settings_blocked
+                    } else {
+                        R.string.time_lock_active_policy_note
+                    },
+                ),
                 style = MaterialTheme.typography.labelSmall,
                 color = VesperOnSurfaceVariant,
             )
@@ -274,8 +282,8 @@ fun TimeLockCard(
 @Composable
 fun TimeLockSetupDialog(
     onDismiss: () -> Unit,
-    onActivatePassword: (durationDays: Int, password: String) -> Unit,
-    onActivateNoEarlyUnlock: (durationDays: Int) -> Unit,
+    onActivatePassword: (durationDays: Int, password: String, blockSettings: Boolean) -> Unit,
+    onActivateNoEarlyUnlock: (durationDays: Int, blockSettings: Boolean) -> Unit,
     isTimeLockActive: Boolean = false,
     isAutoTimeEnabled: Boolean = true,
     isAccessibilityServiceRunning: Boolean = true,
@@ -285,6 +293,7 @@ fun TimeLockSetupDialog(
     var selectedMode by remember { mutableStateOf(TimeLockMode.PASSWORD) }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var blockSettings by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val prereqFailure = TimeLockEngine.checkActivationPrerequisites(
@@ -499,35 +508,51 @@ fun TimeLockSetupDialog(
                 }
             }
 
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("time_lock_setup_settings_notice")
+                    .testTag("time_lock_setup_block_settings_row")
+                    .minimumInteractiveComponentSize()
                     .neuPressed(16.dp, VesperSurfaceContainerLow)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { blockSettings = !blockSettings }
+                    .padding(start = 6.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Checkbox(
+                    checked = blockSettings,
+                    onCheckedChange = { blockSettings = it },
+                    modifier = Modifier.testTag("time_lock_setup_block_settings_checkbox"),
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = VesperPrimary,
+                        uncheckedColor = VesperOnSurfaceVariant,
+                        checkmarkColor = VesperOnPrimary,
+                    ),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = VesperPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
                     Text(
-                        text = stringResource(R.string.time_lock_setup_settings_notice_title),
+                        text = stringResource(R.string.time_lock_setup_block_settings_title),
                         style = MaterialTheme.typography.labelMedium,
                         color = VesperOnSurface,
                     )
+                    Text(
+                        text = stringResource(
+                            if (blockSettings) {
+                                R.string.time_lock_setup_settings_notice_body
+                            } else {
+                                R.string.time_lock_setup_block_settings_off_desc
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VesperOnSurfaceVariant,
+                    )
                 }
-                Text(
-                    text = stringResource(R.string.time_lock_setup_settings_notice_body),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VesperOnSurfaceVariant,
-                )
             }
 
             if (prereqMessage != null) {
@@ -598,12 +623,12 @@ fun TimeLockSetupDialog(
                                         validationError = mismatchError
                                     }
                                     else -> {
-                                        onActivatePassword(selectedDays, password)
+                                        onActivatePassword(selectedDays, password, blockSettings)
                                         onDismiss()
                                     }
                                 }
                             } else {
-                                onActivateNoEarlyUnlock(selectedDays)
+                                onActivateNoEarlyUnlock(selectedDays, blockSettings)
                                 onDismiss()
                             }
                         }

@@ -31,6 +31,7 @@ data class TimeLockState(
     val passwordIterations: Int = TimeLockEngine.DEFAULT_PBKDF2_ITERATIONS,
     val failedAttempts: Int = 0,
     val lockoutUntilMillis: Long = 0L,
+    val blockSettings: Boolean = false,
 )
 
 sealed class EarlyUnlockResult {
@@ -230,6 +231,7 @@ object TimeLockEngine {
         effectiveNowMillis: Long,
         autoTimeEnabled: Boolean,
         accessibilityRunning: Boolean,
+        blockSettings: Boolean = false,
     ): TimeLockActivationResult {
         if (isActive(current, effectiveNowMillis)) {
             return TimeLockActivationResult.AlreadyActive(
@@ -244,7 +246,11 @@ object TimeLockEngine {
             return TimeLockActivationResult.PrerequisitesNotMet(prereqFailure)
         }
         return TimeLockActivationResult.Activated(
-            state = createNoEarlyUnlockLock(durationDays, effectiveNowMillis),
+            state = createNoEarlyUnlockLock(
+                durationDays = durationDays,
+                effectiveNowMillis = effectiveNowMillis,
+                blockSettings = blockSettings,
+            ),
         )
     }
 
@@ -260,6 +266,7 @@ object TimeLockEngine {
         autoTimeEnabled: Boolean,
         accessibilityRunning: Boolean,
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        blockSettings: Boolean = false,
     ): TimeLockActivationResult {
         if (isActive(current, effectiveNowMillis)) {
             return TimeLockActivationResult.AlreadyActive(
@@ -274,7 +281,13 @@ object TimeLockEngine {
             return TimeLockActivationResult.PrerequisitesNotMet(prereqFailure)
         }
         return TimeLockActivationResult.Activated(
-            state = createPasswordLock(durationDays, password, effectiveNowMillis, iterations),
+            state = createPasswordLock(
+                durationDays = durationDays,
+                password = password,
+                effectiveNowMillis = effectiveNowMillis,
+                iterations = iterations,
+                blockSettings = blockSettings,
+            ),
         )
     }
 
@@ -288,6 +301,7 @@ object TimeLockEngine {
         effectiveNowMillis: Long,
         autoTimeEnabled: Boolean = true,
         accessibilityRunning: Boolean = true,
+        blockSettings: Boolean = false,
     ): TimeLockState? {
         return when (
             val result = evaluateNoEarlyUnlockActivation(
@@ -296,6 +310,7 @@ object TimeLockEngine {
                 effectiveNowMillis = effectiveNowMillis,
                 autoTimeEnabled = autoTimeEnabled,
                 accessibilityRunning = accessibilityRunning,
+                blockSettings = blockSettings,
             )
         ) {
             is TimeLockActivationResult.Activated -> result.state
@@ -315,6 +330,7 @@ object TimeLockEngine {
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
         autoTimeEnabled: Boolean = true,
         accessibilityRunning: Boolean = true,
+        blockSettings: Boolean = false,
     ): TimeLockState? {
         return when (
             val result = evaluatePasswordActivation(
@@ -325,6 +341,7 @@ object TimeLockEngine {
                 autoTimeEnabled = autoTimeEnabled,
                 accessibilityRunning = accessibilityRunning,
                 iterations = iterations,
+                blockSettings = blockSettings,
             )
         ) {
             is TimeLockActivationResult.Activated -> result.state
@@ -335,11 +352,13 @@ object TimeLockEngine {
     fun createNoEarlyUnlockLock(
         durationDays: Int,
         effectiveNowMillis: Long,
+        blockSettings: Boolean = false,
     ): TimeLockState {
         val cleanDays = durationDays.coerceIn(MIN_DURATION_DAYS, MAX_DURATION_DAYS)
         return TimeLockState(
             mode = TimeLockMode.NO_EARLY_UNLOCK,
             lockedUntilMillis = effectiveNowMillis + cleanDays * DAY_MILLIS,
+            blockSettings = blockSettings,
         )
     }
 
@@ -348,6 +367,7 @@ object TimeLockEngine {
         password: String,
         effectiveNowMillis: Long,
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        blockSettings: Boolean = false,
     ): TimeLockState {
         require(password.length >= MIN_PASSWORD_LENGTH) {
             "Password must be at least $MIN_PASSWORD_LENGTH characters."
@@ -363,6 +383,7 @@ object TimeLockEngine {
             passwordIterations = iterations,
             failedAttempts = 0,
             lockoutUntilMillis = 0L,
+            blockSettings = blockSettings,
         )
     }
 

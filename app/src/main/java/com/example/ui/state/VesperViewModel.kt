@@ -374,6 +374,7 @@ class VesperViewModel(
 
     fun activateNoEarlyUnlockTimeLock(
         durationDays: Int,
+        blockSettings: Boolean = false,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
@@ -388,6 +389,7 @@ class VesperViewModel(
                     effectiveNowMillis = effectiveNow,
                     autoTimeEnabled = autoTimeEnabled,
                     accessibilityRunning = accessibilityRunning,
+                    blockSettings = blockSettings,
                 )
             ) {
                 is TimeLockActivationResult.AlreadyActive -> {
@@ -410,6 +412,7 @@ class VesperViewModel(
     fun activatePasswordTimeLock(
         durationDays: Int,
         password: String,
+        blockSettings: Boolean = false,
     ) {
         viewModelScope.launch {
             val effectiveNow = withContext(Dispatchers.IO) {
@@ -445,6 +448,7 @@ class VesperViewModel(
                     effectiveNowMillis = effectiveNow,
                     autoTimeEnabled = autoTimeEnabled,
                     accessibilityRunning = accessibilityRunning,
+                    blockSettings = blockSettings,
                 )
             }
             when (result) {

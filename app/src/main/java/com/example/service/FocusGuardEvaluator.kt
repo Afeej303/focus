@@ -229,12 +229,13 @@ object FocusGuardEvaluator {
      *
      * 1. **Time Lock anti-tamper protection (when [isTimeLockActive] is `true`)**:
      *    - Always blocks [PACKAGE_INSTALLER_PACKAGES] (including uninstall dialogs).
-     *    - Always blocks the entire Settings package ([isSettingsPackageForBlocking]), even
-     *      outside focus windows and even if [autoTimeEnabled] is `false`.
+     *    - Blocks the entire Settings package ([isSettingsPackageForBlocking]) only when
+     *      [blockSettingsDuringTimeLock] is manually enabled (off by default), even outside
+     *      focus windows and even if [autoTimeEnabled] is `false`.
      *    - Always blocks [OEM_RESTRICTED_SYSTEM_PACKAGES] (Samsung Device Care, iQOO/Vivo,
      *      Huawei, MIUI, ColorOS/Oplus security managers).
-     *    - Keeps [TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS] class-name token matching as an
-     *      extra layer (for non-SystemUI packages).
+     *    - Always blocks [TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS] sensitive tamper classes
+     *      (DeviceAdmin, Accessibility, AppInfo/InstalledAppDetails) for non-SystemUI packages.
      *    - When [isTimeLockActive] is `false`, none of these checks apply.
      * 2. **Fail-closed on AUTO_TIME (only when NO focus window is active)**: if [autoTimeEnabled]
      *    is `false` and [isFocusActive] is `false`, block EVERY package except exact known/resolved
@@ -258,6 +259,7 @@ object FocusGuardEvaluator {
         className: String? = null,
         isTimeLockActive: Boolean = false,
         blockInstalledWebApps: Boolean = true,
+        blockSettingsDuringTimeLock: Boolean = false,
     ): BlockDecision {
         if (packageName.isNullOrBlank()) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
@@ -268,9 +270,9 @@ object FocusGuardEvaluator {
 
         val isSettingsBlocking = isSettingsPackageForBlocking(packageName, resolvedSettingsPackages)
 
-        // 1. While a Time Lock is active, always block package installers, the entire Settings
-        // package (even outside focus windows and even if AUTO_TIME is off), OEM restricted
-        // system packages, and (as an extra layer) sensitive class-name tokens.
+        // 1. While a Time Lock is active, always block package installers, OEM restricted
+        // system packages, and sensitive class-name tokens; block the entire Settings package
+        // only when manually enabled via [blockSettingsDuringTimeLock].
         if (isTimeLockActive) {
             if (isPackageInstallerPackage(packageName)) {
                 return BlockDecision(
@@ -279,7 +281,7 @@ object FocusGuardEvaluator {
                     blockedPackageName = packageName,
                 )
             }
-            if (isSettingsBlocking) {
+            if (blockSettingsDuringTimeLock && isSettingsBlocking) {
                 return BlockDecision(
                     shouldBlock = true,
                     reason = BlockReason.TIME_LOCK_PROTECTED,
@@ -421,6 +423,7 @@ object FocusGuardEvaluator {
         className: String? = null,
         isTimeLockActive: Boolean = false,
         blockInstalledWebApps: Boolean = true,
+        blockSettingsDuringTimeLock: Boolean = false,
     ): Boolean = evaluatePackageBlock(
         packageName = packageName,
         ownPackageName = ownPackageName,
@@ -436,6 +439,7 @@ object FocusGuardEvaluator {
         className = className,
         isTimeLockActive = isTimeLockActive,
         blockInstalledWebApps = blockInstalledWebApps,
+        blockSettingsDuringTimeLock = blockSettingsDuringTimeLock,
     ).shouldBlock
 
     /**

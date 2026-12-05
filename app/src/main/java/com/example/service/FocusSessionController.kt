@@ -108,6 +108,7 @@ object FocusSessionController {
     private const val KEY_BLOCK_INSTALLED_WEB_APPS = "block_installed_web_apps"
     private const val KEY_TIME_LOCK_MODE = "time_lock_mode"
     private const val KEY_TIME_LOCK_UNTIL = "time_lock_until"
+    private const val KEY_TIME_LOCK_BLOCK_SETTINGS = "time_lock_block_settings"
     private const val KEY_WEB_GUARD_DETECTED_PREFIX = "web_guard_detected_"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -865,6 +866,7 @@ object FocusSessionController {
             className = className,
             isTimeLockActive = isTimeLockActive,
             blockInstalledWebApps = blockInstalledWebAppsCache,
+            blockSettingsDuringTimeLock = timeLockStateSnapshot.blockSettings,
         )
 
         if (decision.shouldBlock) {
@@ -983,6 +985,7 @@ object FocusSessionController {
             },
             isTimeLockActive = isTimeLockActive,
             blockInstalledWebApps = blockInstalledWebAppsCache,
+            blockSettingsDuringTimeLock = timeLockStateSnapshot.blockSettings,
         )
     }
 
@@ -1972,6 +1975,7 @@ object FocusSessionController {
             timeLockStateSnapshot = TimeLockState(
                 mode = TimeLockMode.fromNameOrDefault(sp.getString(KEY_TIME_LOCK_MODE, null)),
                 lockedUntilMillis = sp.getLong(KEY_TIME_LOCK_UNTIL, 0L),
+                blockSettings = sp.getBoolean(KEY_TIME_LOCK_BLOCK_SETTINGS, false),
             )
             preferencesSnapshot = preferencesSnapshot.copy(
                 autoStartSchedules = sp.getBoolean(KEY_AUTO_START_SCHEDULES, true),
@@ -2030,6 +2034,7 @@ object FocusSessionController {
             putBoolean(KEY_BLOCK_INSTALLED_WEB_APPS, blockInstalledWebAppsCache)
             putString(KEY_TIME_LOCK_MODE, timeLockStateSnapshot.mode.name)
             putLong(KEY_TIME_LOCK_UNTIL, timeLockStateSnapshot.lockedUntilMillis)
+            putBoolean(KEY_TIME_LOCK_BLOCK_SETTINGS, timeLockStateSnapshot.blockSettings)
             if (activeWindow != null) {
                 putString(KEY_LAST_ACTIVE_TITLE, activeWindow.title)
                 putLong(KEY_LAST_ACTIVE_START, activeWindow.startTimeMillis)

@@ -2039,18 +2039,71 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun timeLockGuard_alwaysDeniesWholeSettingsPackageWhileLockedAndAllowsQuickSettings() {
+    fun timeLockGuard_allowsGeneralSettingsByDefaultAndDeniesWholeSettingsWhenOptedIn() {
         val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
         val resolvedOemSettings = setOf("com.oem.settingshub")
 
-        // Every Settings window (including WifiSettings, homepage, null className, Samsung,
-        // and resolved OEM Settings) is denied while Time Lock is active, even outside focus windows.
+        // By default (blockSettingsDuringTimeLock = false), general Settings pages stay accessible
+        // while Time Lock is active (outside focus windows).
         listOf(
             "com.android.settings" to "com.android.settings.Settings",
             "com.android.settings" to "com.android.settings.wifi.WifiSettings",
+            "com.android.settings" to null,
+            "com.samsung.android.settings" to "com.samsung.android.settings.homepage.SettingsHomepageActivity",
+            "com.oem.settingshub" to "com.oem.settingshub.MainActivity",
+            "com.vendor.custom.settings" to "com.vendor.custom.settings.MainActivity",
+        ).forEach { (pkg, cls) ->
+            val defaultDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = true,
+                resolvedSettingsPackages = resolvedOemSettings,
+                className = cls,
+                isTimeLockActive = true,
+            )
+            assertFalse(
+                "Expected Settings package $pkg ($cls) to remain allowed by default while Time Lock is active",
+                defaultDecision.shouldBlock,
+            )
+        }
+
+        // Sensitive tamper-protection pages (DeviceAdmin, Accessibility, InstalledAppDetails)
+        // remain blocked even when whole-package Settings blocking is off.
+        listOf(
             "com.android.settings" to "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
             "com.android.settings" to "com.android.settings.accessibility.AccessibilitySettings",
             "com.android.settings" to "com.android.settings.applications.InstalledAppDetailsTop",
+            "com.oem.custommanager" to "com.oem.custommanager.DeviceAdminSettingsActivity",
+        ).forEach { (pkg, cls) ->
+            val tamperDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = true,
+                resolvedSettingsPackages = resolvedOemSettings,
+                className = cls,
+                isTimeLockActive = true,
+                blockSettingsDuringTimeLock = false,
+            )
+            assertTrue(
+                "Expected tamper-sensitive screen $pkg ($cls) to stay blocked while locked",
+                tamperDecision.shouldBlock,
+            )
+            assertEquals(BlockReason.TIME_LOCK_PROTECTED, tamperDecision.reason)
+        }
+
+        // When manually opted in (blockSettingsDuringTimeLock = true), every Settings window
+        // is denied while Time Lock is active, even outside focus windows.
+        listOf(
+            "com.android.settings" to "com.android.settings.Settings",
+            "com.android.settings" to "com.android.settings.wifi.WifiSettings",
             "com.android.settings" to null,
             "com.samsung.android.settings" to "com.samsung.android.settings.homepage.SettingsHomepageActivity",
             "com.oem.settingshub" to "com.oem.settingshub.MainActivity",
@@ -2067,30 +2120,16 @@ class ExampleUnitTest {
                 resolvedSettingsPackages = resolvedOemSettings,
                 className = cls,
                 isTimeLockActive = true,
+                blockSettingsDuringTimeLock = true,
             )
             assertTrue(
-                "Expected Settings package $pkg ($cls) to be denied while Time Lock is active",
+                "Expected Settings package $pkg ($cls) to be denied when blockSettingsDuringTimeLock is enabled",
                 decision.shouldBlock,
             )
             assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
         }
 
-        // Extra class-name token layer also catches sensitive admin/app-info classes in non-Settings packages
-        val extraLayerDecision = FocusGuardEvaluator.evaluatePackageBlock(
-            packageName = "com.oem.custommanager",
-            ownPackageName = ownPkg,
-            allowedExternalPackages = emptySet(),
-            activeImePackages = emptySet(),
-            isFocusActive = false,
-            appBlockingEnabled = true,
-            autoTimeEnabled = true,
-            className = "com.oem.custommanager.DeviceAdminSettingsActivity",
-            isTimeLockActive = true,
-        )
-        assertTrue(extraLayerDecision.shouldBlock)
-        assertEquals(BlockReason.TIME_LOCK_PROTECTED, extraLayerDecision.reason)
-
-        // Quick Settings (SystemUI) remains allowed while Time Lock is active
+        // Quick Settings (SystemUI) remains allowed even when Settings blocking is enabled
         val quickSettingsDecision = FocusGuardEvaluator.evaluatePackageBlock(
             packageName = "com.android.systemui",
             ownPackageName = ownPkg,
@@ -2101,8 +2140,28 @@ class ExampleUnitTest {
             autoTimeEnabled = true,
             className = "com.android.systemui.qs.QSPanel",
             isTimeLockActive = true,
+            blockSettingsDuringTimeLock = true,
         )
         assertFalse("Quick Settings (SystemUI) must still work while locked", quickSettingsDecision.shouldBlock)
+
+        // TimeLockEngine defaults blockSettings to false and preserves true when explicitly opted in
+        val t0 = 1_760_000_000_000L
+        val defaultNoEarly = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 7, effectiveNowMillis = t0)
+        assertFalse("Time Lock must not block Settings by default", defaultNoEarly.blockSettings)
+        val optInNoEarly = TimeLockEngine.createNoEarlyUnlockLock(
+            durationDays = 7,
+            effectiveNowMillis = t0,
+            blockSettings = true,
+        )
+        assertTrue("Time Lock must store blockSettings = true when opted in", optInNoEarly.blockSettings)
+        val optInPassword = TimeLockEngine.createPasswordLock(
+            durationDays = 7,
+            password = "secret",
+            effectiveNowMillis = t0,
+            iterations = 1_000,
+            blockSettings = true,
+        )
+        assertTrue(optInPassword.blockSettings)
     }
 
     @Test
@@ -2394,7 +2453,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun timeLockGuard_blocksSettingsEvenWhenAutoTimeIsOff() {
+    fun timeLockGuard_blocksSettingsEvenWhenAutoTimeIsOffOnlyWhenOptedIn() {
         val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
         val settingsCases = listOf(
             "com.android.settings" to "com.android.settings.Settings\$DateTimeSettingsActivity",
@@ -2402,8 +2461,8 @@ class ExampleUnitTest {
             "com.samsung.android.settings" to null,
         )
 
-        // While Time Lock is active and AUTO_TIME is OFF, package-level Settings blocking runs
-        // BEFORE the auto-time fail-closed branch and denies Settings with TIME_LOCK_PROTECTED.
+        // When manually opted in (blockSettingsDuringTimeLock = true) and AUTO_TIME is OFF,
+        // package-level Settings blocking runs BEFORE the auto-time fail-closed branch.
         settingsCases.forEach { (pkg, cls) ->
             val decision = FocusGuardEvaluator.evaluatePackageBlock(
                 packageName = pkg,
@@ -2415,13 +2474,33 @@ class ExampleUnitTest {
                 autoTimeEnabled = false,
                 className = cls,
                 isTimeLockActive = true,
+                blockSettingsDuringTimeLock = true,
             )
             assertTrue(
-                "Expected Time Lock to block $pkg ($cls) even with AUTO_TIME off",
+                "Expected opted-in Time Lock Settings block to deny $pkg ($cls) even with AUTO_TIME off",
                 decision.shouldBlock,
             )
             assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
         }
+
+        // By default (blockSettingsDuringTimeLock = false), Date & Time Settings stays reachable
+        // when AUTO_TIME is off even while a Time Lock is active.
+        val defaultLockedSettings = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.settings",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = false,
+            className = "com.android.settings.Settings\$DateTimeSettingsActivity",
+            isTimeLockActive = true,
+            blockSettingsDuringTimeLock = false,
+        )
+        assertFalse(
+            "Date & Time Settings should remain reachable by default while locked when blockSettingsDuringTimeLock is false",
+            defaultLockedSettings.shouldBlock,
+        )
 
         // When no Time Lock is active, Date & Time Settings stays reachable when AUTO_TIME is off
         val unlockedSettings = FocusGuardEvaluator.evaluatePackageBlock(
@@ -2599,11 +2678,10 @@ class ExampleUnitTest {
             ),
         )
 
-        // Fallback evaluation with isTimeLockActive = true and no app rules denies Settings,
-        // package installers, and OEM restricted packages even when App blocking is off
+        // Fallback evaluation with isTimeLockActive = true and no app rules always denies
+        // package installers and OEM restricted packages even when App blocking is off
         val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
         val restrictedPackages = listOf(
-            "com.android.settings",
             "com.google.android.packageinstaller",
             "com.samsung.android.lool",
             "com.iqoo.secure",
@@ -2625,6 +2703,36 @@ class ExampleUnitTest {
             assertTrue("Expected degraded Time Lock fallback to deny $pkg", decision.shouldBlock)
             assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
         }
+
+        // Settings is allowed by default in degraded Time Lock fallback unless opted in
+        val defaultSettingsDecision = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.settings",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = emptyMap(),
+            isTimeLockActive = true,
+            blockSettingsDuringTimeLock = false,
+        )
+        assertFalse(defaultSettingsDecision.shouldBlock)
+
+        val optInSettingsDecision = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.settings",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = emptyMap(),
+            isTimeLockActive = true,
+            blockSettingsDuringTimeLock = true,
+        )
+        assertTrue(optInSettingsDecision.shouldBlock)
+        assertEquals(BlockReason.TIME_LOCK_PROTECTED, optInSettingsDecision.reason)
     }
 
     @Test

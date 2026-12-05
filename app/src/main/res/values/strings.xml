@@ -193,6 +193,7 @@
     <string name="time_lock_inactive_subtitle">Optional commitment lock (1–90 days) to prevent loosening rules</string>
     <string name="time_lock_active_subtitle">Active · %1$s left · %2$s</string>
     <string name="time_lock_active_policy_note">Tightening applies immediately. Loosening rules, schedules, or app blocking is locked.</string>
+    <string name="time_lock_active_policy_note_settings_blocked">Tightening applies immediately. Loosening rules, schedules, app blocking, and Android Settings are locked.</string>
     <string name="time_lock_enable_cta">Enable</string>
     <string name="time_lock_extend_cta">Extend lock</string>
     <string name="time_lock_early_unlock_cta">Early unlock</string>
@@ -306,6 +307,8 @@
     <string name="settings_uninstall_protection_locked_notice">Uninstall protection cannot be disabled while Time Lock is active (%1$s remaining).</string>
     <string name="settings_uninstall_protection_disable_dialog_title">Disable uninstall protection</string>
     <string name="settings_uninstall_protection_disable_dialog_body">Time Lock is active (%1$s remaining). Enter your Time Lock password to disable uninstall protection.</string>
+    <string name="time_lock_setup_block_settings_title">Block Android Settings while locked</string>
+    <string name="time_lock_setup_block_settings_off_desc">Off by default. Android Settings stays accessible while locked; only uninstall and tamper-protection pages remain blocked.</string>
     <string name="time_lock_setup_settings_notice_title">Settings unavailable while locked</string>
     <string name="time_lock_setup_settings_notice_body">Android Settings will be unavailable until the Time Lock expires (or is unlocked). Quick Settings still works for Wi-Fi, Bluetooth, brightness, and volume.</string>
     <string name="time_lock_protected_kickback_notice">Protected by Time Lock (%1$s remaining). Settings and uninstall actions are locked.</string>
