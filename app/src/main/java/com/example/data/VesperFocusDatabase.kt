@@ -14,8 +14,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AllowedAppRuleEntity::class,
         AppRule::class,
         CustomAllowedAppEntity::class,
+        BlockedDomainEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 @TypeConverters(AppRuleConverters::class)
@@ -83,6 +84,22 @@ abstract class VesperFocusDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `app_rules` ADD COLUMN `blockWebsite` INTEGER NOT NULL DEFAULT 1",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `blocked_domains` (
+                        `domain` TEXT NOT NULL,
+                        PRIMARY KEY(`domain`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): VesperFocusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -90,7 +107,13 @@ abstract class VesperFocusDatabase : RoomDatabase() {
                     VesperFocusDatabase::class.java,
                     "vesper_focus.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

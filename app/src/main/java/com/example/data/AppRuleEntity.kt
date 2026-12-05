@@ -21,6 +21,16 @@ data class AppRule(
     @PrimaryKey val packageName: String,
     val mode: AppRuleMode,
     val limitMinutes: Int = 30,
+    val blockWebsite: Boolean = true,
+)
+
+/**
+ * Custom domain blocked in supported browsers when Website guard and App blocking are active.
+ * Always stored normalized (lowercase, no scheme/path/leading www./m./mobile.).
+ */
+@Entity(tableName = "blocked_domains")
+data class BlockedDomainEntity(
+    @PrimaryKey val domain: String,
 )
 
 class AppRuleConverters {

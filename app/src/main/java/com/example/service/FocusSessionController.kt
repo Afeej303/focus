@@ -75,6 +75,8 @@ data class AppBlockNotice(
     val mode: AppRuleMode,
     val limitMinutes: Int?,
     val usedMillisToday: Long,
+    val isWebsiteBlock: Boolean = false,
+    val blockedDomain: String? = null,
 )
 
 object FocusSessionController {
@@ -105,6 +107,7 @@ object FocusSessionController {
     private const val KEY_APP_BLOCKING_ENABLED = "app_blocking_enabled"
     private const val KEY_TIME_LOCK_MODE = "time_lock_mode"
     private const val KEY_TIME_LOCK_UNTIL = "time_lock_until"
+    private const val KEY_WEB_GUARD_DETECTED_PREFIX = "web_guard_detected_"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val stateLock = Any()
@@ -138,6 +141,18 @@ object FocusSessionController {
 
     private val _deviceAdminActive = MutableStateFlow(false)
     val deviceAdminActive: StateFlow<Boolean> = _deviceAdminActive.asStateFlow()
+
+    private val _webGuardEnabled = MutableStateFlow(false)
+    val webGuardEnabled: StateFlow<Boolean> = _webGuardEnabled.asStateFlow()
+
+    private val _webGuardRunning = MutableStateFlow(WebGuardService.isRunning)
+    val webGuardRunning: StateFlow<Boolean> = _webGuardRunning.asStateFlow()
+
+    private val _browserDetectionStatus = MutableStateFlow<Map<String, BrowserDetectionStatus>>(emptyMap())
+    val browserDetectionStatus: StateFlow<Map<String, BrowserDetectionStatus>> = _browserDetectionStatus.asStateFlow()
+
+    private val _installedBrowsers = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    val installedBrowsers: StateFlow<List<Pair<String, String>>> = _installedBrowsers.asStateFlow()
 
     private val _isScreenInteractive = MutableStateFlow(true)
     val isScreenInteractive: StateFlow<Boolean> = _isScreenInteractive.asStateFlow()
@@ -207,6 +222,9 @@ object FocusSessionController {
 
     @Volatile
     private var appRulesSnapshot: Map<String, AppRule> = emptyMap()
+
+    @Volatile
+    private var blockedDomainsSnapshot: Set<String> = emptySet()
 
     @Volatile
     private var permittedAppRulesSnapshot: List<AllowedAppRuleEntity> = emptyList()
@@ -516,7 +534,7 @@ object FocusSessionController {
                 stopUiRefreshLoop()
                 stopUsageAccessGuard()
             }
-            updateDegradedGuardNotification(appContext, show = isDegradedModeActive())
+            updateDegradedGuardNotification(appContext, show = isDegradedModeActive(appContext))
             cancelNextBoundaryWakeJob()
 
             if (startOverlayIfActive && !FocusOverlayService.isRunning) {
@@ -576,6 +594,122 @@ object FocusSessionController {
         syncDegradedModeState(appContext)
     }
 
+    fun onWebGuardStateChanged(context: Context, running: Boolean) {
+        val appContext = context.applicationContext
+        _webGuardRunning.value = running && WebGuardService.isRunning
+        _webGuardEnabled.value = running || FocusGuardEvaluator.isWebGuardEnabled(appContext)
+        updateScreenReceiverRegistration(appContext)
+        refreshInstalledBrowsers(appContext)
+    }
+
+    fun refreshInstalledBrowsers(context: Context) {
+        val appContext = context.applicationContext
+        scope.launch(Dispatchers.IO) {
+            val browsers = WebGuardService.resolveInstalledBrowsers(appContext)
+            _installedBrowsers.value = browsers
+            val sp = appContext.getSharedPreferences(MIRROR_PREFS_NAME, Context.MODE_PRIVATE)
+            val updatedMap = linkedMapOf<String, BrowserDetectionStatus>()
+            updatedMap.putAll(_browserDetectionStatus.value)
+            browsers.forEach { (pkg, _) ->
+                if (!updatedMap.containsKey(pkg)) {
+                    val savedTs = sp.getLong(KEY_WEB_GUARD_DETECTED_PREFIX + pkg, 0L)
+                    updatedMap[pkg] = BrowserDetectionStatus(
+                        packageName = pkg,
+                        addressBarDetected = savedTs > 0L,
+                        lastDetectedAtMillis = savedTs.takeIf { it > 0L },
+                    )
+                }
+            }
+            _browserDetectionStatus.value = updatedMap
+        }
+    }
+
+    fun recordBrowserAddressBarDetected(context: Context, browserPackage: String) {
+        if (browserPackage.isBlank()) return
+        val appContext = context.applicationContext
+        val now = System.currentTimeMillis()
+        val prev = _browserDetectionStatus.value[browserPackage]
+        // Avoid redundant writes within 15 seconds while still updating immediately on first detection
+        if (prev != null && prev.addressBarDetected && prev.lastDetectedAtMillis != null &&
+            (now - prev.lastDetectedAtMillis) < 15_000L
+        ) {
+            return
+        }
+        val status = BrowserDetectionStatus(
+            packageName = browserPackage,
+            addressBarDetected = true,
+            lastDetectedAtMillis = now,
+        )
+        _browserDetectionStatus.update { current -> current + (browserPackage to status) }
+        val sp = appContext.getSharedPreferences(MIRROR_PREFS_NAME, Context.MODE_PRIVATE)
+        sp.edit().putLong(KEY_WEB_GUARD_DETECTED_PREFIX + browserPackage, now).apply()
+    }
+
+    fun hasAnyBlockableWebsite(): Boolean {
+        return WebGuardEngine.hasAnyBlockableDomain(
+            appBlockingEnabled = appBlockingEnabledCache,
+            appRulesByPackage = appRulesSnapshot,
+            customBlockedDomains = blockedDomainsSnapshot,
+        )
+    }
+
+    /**
+     * Evaluates a normalized host detected by [WebGuardService] on the main thread WITHOUT
+     * calling `UsageStatsManager.queryEvents` on the main thread (uses [ForegroundUsageCache]
+     * and schedules an async IO refresh when stale). Browser web time never counts toward any
+     * app's daily limit.
+     */
+    fun onWebGuardHostDetected(
+        context: Context,
+        browserPackage: String,
+        detectedHost: String?,
+    ): BlockDecision {
+        if (detectedHost.isNullOrBlank()) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+        val appContext = context.applicationContext
+        val evaluation = evaluateFocusWindowNow(appContext)
+        val effectiveNow = evaluation.clock.effectiveNowMillis
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val pinnedTz = getPinnedTimeZone(appContext)
+        val midnightMillis = AppRulePolicyEngine.localMidnightMillis(effectiveNow, pinnedTz)
+
+        val webDecision = WebGuardEngine.evaluateWebsiteBlock(
+            rawUrlOrHost = detectedHost,
+            appBlockingEnabled = appBlockingEnabledCache,
+            appRulesByPackage = appRulesSnapshot,
+            customBlockedDomains = blockedDomainsSnapshot,
+            usedTodayMillisProvider = { pkg ->
+                val estimated = usageCache.getEstimatedUsedMillis(
+                    packageName = pkg,
+                    nowElapsedMillis = nowElapsed,
+                    currentMidnightMillis = midnightMillis,
+                )
+                if (usageCache.needsRefresh(pkg, nowElapsed, midnightMillis)) {
+                    refreshDailyUsageInBackground(appContext, pkg)
+                }
+                estimated
+            },
+        )
+
+        if (!webDecision.shouldBlock) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+        val ruleMode = when (webDecision.source) {
+            WebBlockSource.APP_RULE_DAILY_LIMIT_REACHED -> AppRuleMode.DAILY_LIMIT
+            else -> AppRuleMode.BLOCKED
+        }
+        return BlockDecision(
+            shouldBlock = true,
+            reason = BlockReason.WEB_BLOCKED,
+            blockedPackageName = webDecision.matchedAppPackage ?: browserPackage,
+            ruleMode = ruleMode,
+            limitMinutes = webDecision.limitMinutes,
+            usedMillisToday = webDecision.usedMillisToday,
+            blockedSite = webDecision.matchedDomain ?: detectedHost,
+        )
+    }
+
     fun refreshOverlayPermission(context: Context): Boolean {
         val appContext = context.applicationContext
         val granted = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
@@ -597,6 +731,8 @@ object FocusSessionController {
         _overlayPermissionGranted.value = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
         _accessibilityServiceRunning.value = FocusGuardAccessibilityService.isRunning
         _accessibilityGuardEnabled.value = FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
+        _webGuardRunning.value = WebGuardService.isRunning
+        _webGuardEnabled.value = FocusGuardEvaluator.isWebGuardEnabled(appContext)
         _usageAccessGranted.value = FocusGuardEvaluator.isUsageAccessGranted(appContext)
         _autoTimeEnabled.value = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
         _exactAlarmPermissionGranted.value = FocusScheduleScheduler.canScheduleExactAlarms(appContext)
@@ -604,6 +740,7 @@ object FocusSessionController {
         dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
         resolvedSettingsPackagesCache = FocusGuardEvaluator.resolveDateSettingsPackages(appContext)
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
+        refreshInstalledBrowsers(appContext)
     }
 
     fun refreshAllowedPackages(context: Context) {
@@ -641,6 +778,7 @@ object FocusSessionController {
         val appContext = context.applicationContext
         timeLockStateSnapshot = state
         writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
+        syncDegradedModeState(appContext)
     }
 
     /**
@@ -892,6 +1030,27 @@ object FocusSessionController {
                     limitMinutes = decision.limitMinutes,
                     usedMillisToday = decision.usedMillisToday,
                 )
+                launchMainActivityToFront(appContext)
+            }
+            BlockReason.WEB_BLOCKED -> {
+                _allowedAppPassThrough.value = null
+                val siteName = decision.blockedSite.orEmpty()
+                _appBlockNotice.value = AppBlockNotice(
+                    packageName = decision.blockedPackageName.orEmpty(),
+                    appName = siteName,
+                    mode = decision.ruleMode ?: AppRuleMode.BLOCKED,
+                    limitMinutes = decision.limitMinutes,
+                    usedMillisToday = decision.usedMillisToday,
+                    isWebsiteBlock = true,
+                    blockedDomain = siteName,
+                )
+                if (isFocusActiveNow(appContext)) {
+                    val hasOverlay = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
+                    _overlayPermissionGranted.value = hasOverlay
+                    if (hasOverlay && !FocusOverlayService.isRunning) {
+                        FocusOverlayService.startOrUpdate(appContext)
+                    }
+                }
                 launchMainActivityToFront(appContext)
             }
             BlockReason.NONE -> Unit
@@ -1315,16 +1474,25 @@ object FocusSessionController {
         }
     }
 
-    private fun isDegradedModeActive(): Boolean {
+    private fun isTimeLockActiveNow(appContext: Context): Boolean {
+        ensureMirrorLoaded(appContext)
+        val state = timeLockStateSnapshot
+        if (state.mode == TimeLockMode.OFF || state.lockedUntilMillis <= 0L) return false
+        val effectiveNow = getEffectiveNowMillis(appContext)
+        return TimeLockEngine.isActive(state, effectiveNow)
+    }
+
+    private fun isDegradedModeActive(appContext: Context): Boolean {
         return FocusGuardEvaluator.isDegradedAppRulesMode(
             accessibilityRunning = FocusGuardAccessibilityService.isRunning,
             appRuleCount = appRulesSnapshot.size,
             appBlockingEnabled = appBlockingEnabledCache,
+            isTimeLockActive = isTimeLockActiveNow(appContext),
         )
     }
 
     private fun syncDegradedModeState(appContext: Context) {
-        val degraded = isDegradedModeActive()
+        val degraded = isDegradedModeActive(appContext)
         updateDegradedGuardNotification(appContext, show = degraded)
         updateScreenReceiverRegistration(appContext)
         if (readScreenInteractive(appContext)) {
@@ -1337,7 +1505,8 @@ object FocusSessionController {
     private fun updateScreenReceiverRegistration(appContext: Context) {
         val needed = _timerState.value.isActive ||
             dailyLimitCheckJob?.isActive == true ||
-            isDegradedModeActive()
+            isDegradedModeActive(appContext) ||
+            WebGuardService.isRunning
         if (needed) {
             registerScreenStateReceiverIfNeeded(appContext)
         } else {
@@ -1400,11 +1569,11 @@ object FocusSessionController {
      * Runs the UsageStats fallback foreground poll ONLY when the Accessibility Guard is NOT
      * running AND the screen is interactive:
      * - During an active focus window: 1250ms cadence.
-     * - In degraded mode (Accessibility off + >= 1 app rule): 2000ms cadence.
+     * - In degraded mode (Accessibility off + Time Lock active OR App blocking on with >= 1 app rule): 2000ms cadence.
      */
     private fun ensureUsageAccessGuardRunningIfNeeded(appContext: Context) {
         val focusActive = isFocusActiveNow(appContext)
-        val degradedActive = isDegradedModeActive()
+        val degradedActive = isDegradedModeActive(appContext)
         if (FocusGuardAccessibilityService.isRunning ||
             !readScreenInteractive(appContext) ||
             (!focusActive && !degradedActive)
@@ -1419,8 +1588,12 @@ object FocusSessionController {
                 !FocusGuardAccessibilityService.isRunning
             ) {
                 val currentFocusActive = isFocusActiveNow(appContext)
-                val currentDegraded = isDegradedModeActive()
-                if (!currentFocusActive && !currentDegraded) break
+                val currentDegraded = isDegradedModeActive(appContext)
+                updateDegradedGuardNotification(appContext, show = currentDegraded)
+                if (!currentFocusActive && !currentDegraded) {
+                    updateScreenReceiverRegistration(appContext)
+                    break
+                }
 
                 val pollIntervalMs = if (currentFocusActive) {
                     USAGE_POLL_INTERVAL_MS
@@ -1887,6 +2060,7 @@ object FocusSessionController {
         val prayerSettings = repo.prayerSettings.first()
         val customAllowed = repo.customAllowedApps.first()
         val packageRules = repo.packageRules.first()
+        val blockedDomains = repo.blockedDomains.first()
 
         // Prefer the freshest monotonic anchor between mirror and DataStore so a crash
         // before async DataStore flush never loses the anchor.
@@ -1920,6 +2094,7 @@ object FocusSessionController {
         )
         activeImePackagesCache = FocusGuardEvaluator.resolveActiveImePackages(appContext)
         appRulesSnapshot = packageRules.associateBy { it.packageName }
+        blockedDomainsSnapshot = blockedDomains.map { it.domain }.toSet()
         boundaryCache.invalidate()
         snapshotsHydrated = true
         writeMirrorSync(appContext, mergedManual, lastPersistedActiveWindow)
@@ -1976,6 +2151,7 @@ object FocusSessionController {
             repo.timeLockState.collect { timeLock ->
                 timeLockStateSnapshot = timeLock
                 writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
+                syncDegradedModeState(appContext)
             }
         }
         scope.launch(Dispatchers.IO) {
@@ -1999,6 +2175,11 @@ object FocusSessionController {
                 appRulesSnapshot = rules.associateBy { it.packageName }
                 prewarmDailyUsageCacheAsync(appContext)
                 syncDegradedModeState(appContext)
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repo.blockedDomains.collect { domains ->
+                blockedDomainsSnapshot = domains.map { it.domain }.toSet()
             }
         }
     }

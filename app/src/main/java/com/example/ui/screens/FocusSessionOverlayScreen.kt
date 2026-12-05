@@ -66,6 +66,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AppRuleMode
@@ -114,6 +115,7 @@ fun FocusSessionOverlayScreen(
     onRequestExactAlarmPermission: () -> Unit = {},
     onRequestEnableDeviceAdmin: () -> Unit = {},
     onDismissTimeLockNotice: () -> Unit = {},
+    onDismissAppBlockNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -170,20 +172,26 @@ fun FocusSessionOverlayScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            val isWide = maxWidth >= 720.dp
+            val isLandscapeWide = maxWidth >= 720.dp && maxWidth > maxHeight
+            val isTabletWidth = maxWidth >= 600.dp
+            val dialOuterSize = when {
+                isLandscapeWide -> minOf(320.dp, (maxHeight * 0.48f).coerceAtLeast(240.dp))
+                isTabletWidth -> minOf(300.dp, (maxWidth * 0.42f).coerceAtLeast(256.dp))
+                else -> 224.dp
+            }
 
-            if (isWide) {
+            if (isLandscapeWide) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 960.dp)
+                        .widthIn(max = 1040.dp)
                         .padding(horizontal = 32.dp, vertical = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(32.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.15f)
                             .verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -194,6 +202,7 @@ fun FocusSessionOverlayScreen(
                             nextWindowLabel = if (!isSystemOverlayWindow) uiState.nextWindowLabel else null,
                             showQuickDurations = !isLocked && !isSystemOverlayWindow,
                             isScreenInteractive = isScreenInteractive,
+                            dialOuterSize = dialOuterSize,
                             onSelectDurationMinutes = onSelectDurationMinutes,
                             onOpenCustomDuration = { activeDialog = OverlayDialog.CustomDuration },
                             onStartFocus = onStartFocus,
@@ -202,10 +211,19 @@ fun FocusSessionOverlayScreen(
 
                     Column(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.85f)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val webBlockNotice = uiState.appBlockNotice?.takeIf { isLocked && it.isWebsiteBlock }
+                        if (webBlockNotice != null) {
+                            val siteName = webBlockNotice.blockedDomain ?: webBlockNotice.appName
+                            TimeLockNoticeBanner(
+                                message = stringResource(R.string.web_block_focus_banner, siteName),
+                                onDismiss = onDismissAppBlockNotice,
+                                bannerTestTag = "web_block_focus_notice_banner",
+                            )
+                        }
                         if (uiState.timeLockNotice != null && !isSystemOverlayWindow) {
                             TimeLockNoticeBanner(
                                 message = uiState.timeLockNotice,
@@ -233,14 +251,27 @@ fun FocusSessionOverlayScreen(
                     }
                 }
             } else {
+                val portraitMaxWidth = if (isTabletWidth) 600.dp else 480.dp
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 480.dp),
+                        .widthIn(max = portraitMaxWidth),
                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    val webBlockNotice = uiState.appBlockNotice?.takeIf { isLocked && it.isWebsiteBlock }
+                    if (webBlockNotice != null) {
+                        item(key = "focus_web_block_notice") {
+                            val siteName = webBlockNotice.blockedDomain ?: webBlockNotice.appName
+                            TimeLockNoticeBanner(
+                                message = stringResource(R.string.web_block_focus_banner, siteName),
+                                onDismiss = onDismissAppBlockNotice,
+                                bannerTestTag = "web_block_focus_notice_banner",
+                            )
+                        }
+                    }
+
                     if (uiState.timeLockNotice != null && !isSystemOverlayWindow) {
                         item(key = "focus_time_lock_notice") {
                             TimeLockNoticeBanner(
@@ -270,6 +301,7 @@ fun FocusSessionOverlayScreen(
                             nextWindowLabel = if (!isSystemOverlayWindow) uiState.nextWindowLabel else null,
                             showQuickDurations = !isLocked && !isSystemOverlayWindow,
                             isScreenInteractive = isScreenInteractive,
+                            dialOuterSize = dialOuterSize,
                             onSelectDurationMinutes = onSelectDurationMinutes,
                             onOpenCustomDuration = { activeDialog = OverlayDialog.CustomDuration },
                             onStartFocus = onStartFocus,
@@ -340,11 +372,19 @@ private fun DialSection(
     nextWindowLabel: String?,
     showQuickDurations: Boolean,
     isScreenInteractive: Boolean,
+    dialOuterSize: Dp = 224.dp,
     onSelectDurationMinutes: (Int) -> Unit,
     onOpenCustomDuration: () -> Unit,
     onStartFocus: () -> Unit,
 ) {
     val quickDurations = remember { listOf(15, 25, 45, 60, 90) }
+    val dialScale = (dialOuterSize / 224.dp).coerceIn(1f, 1.45f)
+    val dialInnerSize = dialOuterSize * (176f / 224f)
+    val timerTextStyle = if (dialOuterSize >= 260.dp && timer.formattedTime.length <= 5) {
+        MaterialTheme.typography.displayLarge
+    } else {
+        MaterialTheme.typography.displayMedium
+    }
     val targetSweep = 360f * timer.progressFraction
     val animatedSweep = if (isScreenInteractive) {
         animateFloatAsState(
@@ -373,7 +413,11 @@ private fun DialSection(
         ) {
             Text(
                 text = timer.sessionTitle,
-                style = MaterialTheme.typography.headlineMedium,
+                style = if (dialOuterSize >= 260.dp) {
+                    MaterialTheme.typography.headlineLarge
+                } else {
+                    MaterialTheme.typography.headlineMedium
+                },
                 color = VesperOnSurface,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.testTag("overlay_session_title"),
@@ -430,10 +474,10 @@ private fun DialSection(
             }
         }
 
-        // 224.dp circular neumorphic dial
+        // Responsive circular neumorphic dial (224.dp on phones, scaled up on tablets)
         Box(
             modifier = Modifier
-                .size(224.dp)
+                .size(dialOuterSize)
                 .neuPressed(
                     backgroundColor = VesperSurfaceContainerLow,
                     isCircle = true,
@@ -442,8 +486,8 @@ private fun DialSection(
             contentAlignment = Alignment.Center,
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokePx = 10.dp.toPx()
-                val insetPx = 13.dp.toPx()
+                val strokePx = (10.dp * dialScale).toPx()
+                val insetPx = (13.dp * dialScale).toPx()
                 val arcSize = Size(
                     width = size.width - insetPx * 2f,
                     height = size.height - insetPx * 2f,
@@ -473,10 +517,10 @@ private fun DialSection(
                 }
             }
 
-            // Inner Raised Dial Face (176.dp)
+            // Inner Raised Dial Face
             Column(
                 modifier = Modifier
-                    .size(176.dp)
+                    .size(dialInnerSize)
                     .neuRaised(
                         backgroundColor = VesperSurfaceContainer,
                         depth = NeuDepth.Raised,
@@ -487,7 +531,7 @@ private fun DialSection(
             ) {
                 Text(
                     text = timer.formattedTime,
-                    style = MaterialTheme.typography.displayMedium,
+                    style = timerTextStyle,
                     color = VesperOnSurface,
                     modifier = Modifier.testTag("time_left_display"),
                 )
@@ -497,13 +541,15 @@ private fun DialSection(
                     style = MaterialTheme.typography.labelMedium,
                     color = VesperOnSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VesperPrimary,
-                    modifier = Modifier.testTag("session_status_badge"),
-                )
+                if (statusText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VesperPrimary,
+                        modifier = Modifier.testTag("session_status_badge"),
+                    )
+                }
             }
         }
 

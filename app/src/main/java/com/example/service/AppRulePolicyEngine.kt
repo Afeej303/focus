@@ -147,11 +147,13 @@ object AppRulePolicyEngine {
      * - Removing an existing rule
      * - Switching [AppRuleMode.BLOCKED] to [AppRuleMode.DAILY_LIMIT]
      * - Raising [AppRule.limitMinutes] on a [AppRuleMode.DAILY_LIMIT] rule
+     * - Turning off [AppRule.blockWebsite] (`true` -> `false`)
      *
      * Tightening or equal (returns `false` — applies immediately):
      * - Adding a new rule where none existed
      * - Switching [AppRuleMode.DAILY_LIMIT] to [AppRuleMode.BLOCKED]
      * - Lowering [AppRule.limitMinutes] on a [AppRuleMode.DAILY_LIMIT] rule
+     * - Turning on [AppRule.blockWebsite] (`false` -> `true`)
      */
     fun isLooseningChange(
         existing: AppRule?,
@@ -160,19 +162,28 @@ object AppRulePolicyEngine {
         if (existing == null) return false
         if (proposed == null) return true
 
-        return when (existing.mode) {
+        val modeOrLimitLoosened = when (existing.mode) {
             AppRuleMode.BLOCKED -> proposed.mode == AppRuleMode.DAILY_LIMIT
             AppRuleMode.DAILY_LIMIT -> when (proposed.mode) {
                 AppRuleMode.BLOCKED -> false
                 AppRuleMode.DAILY_LIMIT -> proposed.limitMinutes > existing.limitMinutes
             }
         }
+        val websiteLoosened = existing.blockWebsite && !proposed.blockWebsite
+        return modeOrLimitLoosened || websiteLoosened
     }
+
+    /** Adding a custom blocked website domain is always tightening (allowed under Time Lock). */
+    fun isBlockedDomainAddLoosening(): Boolean = false
+
+    /** Removing a custom blocked website domain is always loosening (blocked under Time Lock). */
+    fun isBlockedDomainRemoveLoosening(): Boolean = true
 
     fun normalizeRule(
         packageName: String,
         mode: AppRuleMode?,
         limitMinutes: Int?,
+        blockWebsite: Boolean = true,
     ): AppRule? {
         if (mode == null) return null
         val cleanLimit = (limitMinutes ?: 30).coerceIn(MIN_LIMIT_MINUTES, MAX_LIMIT_MINUTES)
@@ -180,6 +191,7 @@ object AppRulePolicyEngine {
             packageName = packageName,
             mode = mode,
             limitMinutes = if (mode == AppRuleMode.BLOCKED) 0 else cleanLimit,
+            blockWebsite = blockWebsite,
         )
     }
 }

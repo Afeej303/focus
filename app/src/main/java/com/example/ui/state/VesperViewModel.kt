@@ -7,6 +7,7 @@ import com.example.R
 import com.example.data.AllowedAppRuleEntity
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
+import com.example.data.BlockedDomainEntity
 import com.example.data.CustomAllowedAppEntity
 import com.example.data.FocusPreferences
 import com.example.data.FocusPreferencesStore
@@ -23,6 +24,7 @@ import com.example.prayer.PrayerTimeSlot
 import com.example.service.AdminReceiver
 import com.example.service.AppBlockNotice
 import com.example.service.AppRulePolicyEngine
+import com.example.service.BrowserDetectionStatus
 import com.example.service.EarlyUnlockResult
 import com.example.service.FocusGuardAccessibilityService
 import com.example.service.FocusGuardEvaluator
@@ -37,6 +39,7 @@ import com.example.service.TimeLockActivationResult
 import com.example.service.TimeLockEngine
 import com.example.service.TimeLockPrerequisiteFailure
 import com.example.service.TimeLockState
+import com.example.service.WebGuardEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -63,7 +66,7 @@ data class ActiveTimerState(
     val remainingSeconds: Int = 45 * 60,
     val maxSeconds: Int = 45 * 60,
     val isActive: Boolean = false,
-    val untilLabel: String = "Until 09:00 AM",
+    val untilLabel: String = "",
 ) {
     val formattedTime: String
         get() {
@@ -143,6 +146,7 @@ data class VesperUiState(
     val permittedAppRules: List<AllowedAppRuleEntity> = emptyList(),
     val customAllowedApps: List<CustomAllowedAppEntity> = emptyList(),
     val packageRules: List<AppRule> = emptyList(),
+    val blockedDomains: List<BlockedDomainEntity> = emptyList(),
     val appBlockNotice: AppBlockNotice? = null,
     val preferences: FocusPreferences = FocusPreferences(),
     val timeLockState: TimeLockState = TimeLockState(),
@@ -160,6 +164,10 @@ data class VesperUiState(
     val hasOverlayPermission: Boolean = false,
     val hasAccessibilityGuard: Boolean = false,
     val isAccessibilityServiceRunning: Boolean = false,
+    val hasWebGuardEnabled: Boolean = false,
+    val isWebGuardRunning: Boolean = false,
+    val installedBrowsers: List<Pair<String, String>> = emptyList(),
+    val browserDetectionStatus: Map<String, BrowserDetectionStatus> = emptyMap(),
     val hasUsageAccessPermission: Boolean = false,
     val hasAutoTimeEnabled: Boolean = true,
     val hasExactAlarmPermission: Boolean = true,
@@ -229,6 +237,8 @@ class VesperViewModel(
         state.copy(customAllowedApps = customApps)
     }.combine(repository.packageRules) { state, pkgRules ->
         state.copy(packageRules = pkgRules)
+    }.combine(repository.blockedDomains) { state, domains ->
+        state.copy(blockedDomains = domains)
     }.combine(repository.timeLockState) { state, timeLock ->
         state.copy(timeLockState = timeLock)
     }.combine(_timeLockNotice) { state, notice ->
@@ -253,6 +263,14 @@ class VesperViewModel(
         state.copy(hasAccessibilityGuard = enabled)
     }.combine(FocusSessionController.accessibilityServiceRunning) { state, running ->
         state.copy(isAccessibilityServiceRunning = running)
+    }.combine(FocusSessionController.webGuardEnabled) { state, enabled ->
+        state.copy(hasWebGuardEnabled = enabled)
+    }.combine(FocusSessionController.webGuardRunning) { state, running ->
+        state.copy(isWebGuardRunning = running)
+    }.combine(FocusSessionController.installedBrowsers) { state, browsers ->
+        state.copy(installedBrowsers = browsers)
+    }.combine(FocusSessionController.browserDetectionStatus) { state, status ->
+        state.copy(browserDetectionStatus = status)
     }.combine(FocusSessionController.usageAccessGranted) { state, granted ->
         state.copy(hasUsageAccessPermission = granted)
     }.combine(FocusSessionController.autoTimeEnabled) { state, autoTime ->
@@ -645,10 +663,16 @@ class VesperViewModel(
         packageName: String,
         mode: AppRuleMode?,
         limitMinutes: Int?,
+        blockWebsite: Boolean = true,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val existing = repository.getPackageRule(packageName)
-            val proposed = AppRulePolicyEngine.normalizeRule(packageName, mode, limitMinutes)
+            val proposed = AppRulePolicyEngine.normalizeRule(
+                packageName = packageName,
+                mode = mode,
+                limitMinutes = limitMinutes,
+                blockWebsite = blockWebsite,
+            )
             val isLoosening = AppRulePolicyEngine.isLooseningChange(existing, proposed)
             if (checkBlockedByTimeLock(isLoosening)) return@launch
 
@@ -658,6 +682,7 @@ class VesperViewModel(
                 packageName = packageName,
                 proposedMode = mode,
                 proposedLimitMinutes = limitMinutes,
+                blockWebsite = blockWebsite,
             )
 
             val dailyLimitPackages = repository.packageRules.first()
@@ -676,6 +701,38 @@ class VesperViewModel(
             } else {
                 _usedTodayMillisByPackage.value = emptyMap()
             }
+        }
+    }
+
+    fun setAppRuleBlockWebsite(packageName: String, blockWebsite: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = repository.getPackageRule(packageName) ?: return@launch
+            val proposed = existing.copy(blockWebsite = blockWebsite)
+            val isLoosening = AppRulePolicyEngine.isLooseningChange(existing, proposed)
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
+            repository.applyAppRuleChange(
+                packageName = existing.packageName,
+                proposedMode = existing.mode,
+                proposedLimitMinutes = existing.limitMinutes,
+                blockWebsite = blockWebsite,
+            )
+        }
+    }
+
+    fun addBlockedDomain(rawDomain: String) {
+        val normalized = WebGuardEngine.normalizeDomainInput(rawDomain) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val isLoosening = AppRulePolicyEngine.isBlockedDomainAddLoosening()
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
+            repository.addBlockedDomain(normalized)
+        }
+    }
+
+    fun removeBlockedDomain(domain: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val isLoosening = AppRulePolicyEngine.isBlockedDomainRemoveLoosening()
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
+            repository.removeBlockedDomain(domain)
         }
     }
 

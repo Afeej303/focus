@@ -19,6 +19,7 @@ class FocusRepository(
     val permittedAppRules: Flow<List<AllowedAppRuleEntity>> = dao.getPermittedAppRules()
     val customAllowedApps: Flow<List<CustomAllowedAppEntity>> = dao.getAllCustomAllowedApps()
     val packageRules: Flow<List<AppRule>> = dao.getAllPackageRules()
+    val blockedDomains: Flow<List<BlockedDomainEntity>> = dao.getAllBlockedDomains()
     val preferences: Flow<FocusPreferences> = prefsStore.preferencesFlow
     val timeLockState: Flow<com.example.service.TimeLockState> = prefsStore.timeLockFlow
     val manualWindow: Flow<com.example.service.PersistedManualWindow> = prefsStore.manualWindowFlow
@@ -140,11 +141,13 @@ class FocusRepository(
         packageName: String,
         proposedMode: AppRuleMode?,
         proposedLimitMinutes: Int?,
+        blockWebsite: Boolean = true,
     ) {
         val normalized = com.example.service.AppRulePolicyEngine.normalizeRule(
             packageName = packageName,
             mode = proposedMode,
             limitMinutes = proposedLimitMinutes,
+            blockWebsite = blockWebsite,
         )
         if (normalized == null) {
             dao.deletePackageRule(packageName)
@@ -154,6 +157,16 @@ class FocusRepository(
     }
 
     suspend fun getPackageRule(packageName: String): AppRule? = dao.getPackageRule(packageName)
+
+    suspend fun addBlockedDomain(domain: String) {
+        val normalized = com.example.service.WebGuardEngine.normalizeDomainInput(domain) ?: return
+        dao.upsertBlockedDomain(BlockedDomainEntity(domain = normalized))
+    }
+
+    suspend fun removeBlockedDomain(domain: String) {
+        val normalized = com.example.service.WebGuardEngine.normalizeDomainInput(domain) ?: domain.trim().lowercase()
+        dao.deleteBlockedDomain(normalized)
+    }
 
     suspend fun setCustomDuration(minutes: Int) {
         prefsStore.setCustomDurationMinutes(minutes)

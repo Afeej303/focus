@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -207,6 +208,12 @@ fun AppRuleBlockedScreen(
     modifier: Modifier = Modifier,
 ) {
     val isDailyLimit = notice.mode == AppRuleMode.DAILY_LIMIT
+    val isWebsite = notice.isWebsiteBlock
+    val displayTitle = if (isWebsite) {
+        notice.blockedDomain?.ifBlank { null } ?: notice.appName.ifBlank { notice.packageName }
+    } else {
+        notice.appName.ifBlank { notice.packageName }
+    }
     val usedMinutes = ((notice.usedMillisToday + 59_999L) / 60_000L).toInt().coerceAtLeast(0)
     val limitMinutes = notice.limitMinutes ?: 0
 
@@ -248,8 +255,12 @@ fun AppRuleBlockedScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = if (isDailyLimit) Icons.Filled.HourglassBottom else Icons.Filled.Block,
-                        contentDescription = notice.appName,
+                        imageVector = when {
+                            isDailyLimit -> Icons.Filled.HourglassBottom
+                            isWebsite -> Icons.Filled.Language
+                            else -> Icons.Filled.Block
+                        },
+                        contentDescription = displayTitle,
                         tint = VesperError,
                         modifier = Modifier.size(34.dp),
                     )
@@ -266,8 +277,12 @@ fun AppRuleBlockedScreen(
             ) {
                 Text(
                     text = stringResource(
-                        if (isDailyLimit) R.string.app_block_daily_limit_badge
-                        else R.string.app_block_blocked_badge,
+                        when {
+                            isWebsite && isDailyLimit -> R.string.web_block_daily_limit_badge
+                            isWebsite -> R.string.web_block_blocked_badge
+                            isDailyLimit -> R.string.app_block_daily_limit_badge
+                            else -> R.string.app_block_blocked_badge
+                        },
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = VesperError,
@@ -275,21 +290,30 @@ fun AppRuleBlockedScreen(
             }
 
             Text(
-                text = notice.appName.ifBlank { notice.packageName },
+                text = displayTitle,
                 style = MaterialTheme.typography.headlineMedium,
                 color = VesperOnSurface,
                 textAlign = TextAlign.Center,
             )
 
             Text(
-                text = if (isDailyLimit) {
-                    stringResource(
+                text = when {
+                    isWebsite && isDailyLimit -> stringResource(
+                        R.string.web_block_daily_limit_body,
+                        displayTitle,
+                        limitMinutes,
+                        usedMinutes,
+                    )
+                    isWebsite -> stringResource(
+                        R.string.web_block_blocked_body,
+                        displayTitle,
+                    )
+                    isDailyLimit -> stringResource(
                         R.string.app_block_daily_limit_body,
                         usedMinutes,
                         limitMinutes,
                     )
-                } else {
-                    stringResource(R.string.app_block_blocked_body)
+                    else -> stringResource(R.string.app_block_blocked_body)
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = VesperOnSurfaceVariant,

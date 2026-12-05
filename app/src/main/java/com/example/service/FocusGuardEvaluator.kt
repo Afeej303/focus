@@ -27,6 +27,7 @@ enum class BlockReason {
     FOCUS_SESSION,
     APP_RULE_BLOCKED,
     APP_RULE_DAILY_LIMIT_REACHED,
+    WEB_BLOCKED,
 }
 
 data class BlockDecision(
@@ -36,6 +37,7 @@ data class BlockDecision(
     val ruleMode: AppRuleMode? = null,
     val limitMinutes: Int? = null,
     val usedMillisToday: Long = 0L,
+    val blockedSite: String? = null,
 )
 
 /**
@@ -444,15 +446,19 @@ object FocusGuardEvaluator {
     }
 
     /**
-     * Returns true when Accessibility Guard is off while App blocking is enabled and at least
-     * one per-app rule exists, triggering degraded UsageStats fallback polling (2000ms while
-     * interactive) and the persistent "Guard is off" notification.
+     * Returns true when Accessibility Guard is off while either:
+     * - a Time Lock is active (regardless of app rule count or the App blocking switch), or
+     * - App blocking is enabled and at least one per-app rule exists.
+     *
+     * Triggers degraded UsageStats fallback polling (2000ms while interactive) and the
+     * persistent "Guard is off" notification.
      */
     fun isDegradedAppRulesMode(
         accessibilityRunning: Boolean,
         appRuleCount: Int,
         appBlockingEnabled: Boolean = true,
-    ): Boolean = !accessibilityRunning && appBlockingEnabled && appRuleCount > 0
+        isTimeLockActive: Boolean = false,
+    ): Boolean = !accessibilityRunning && (isTimeLockActive || (appBlockingEnabled && appRuleCount > 0))
 
     @Suppress("DEPRECATION")
     fun resolveDialerAndEmergencyPackages(context: Context): Set<String> {
@@ -608,6 +614,26 @@ object FocusGuardEvaluator {
     fun isAccessibilityGuardEnabled(context: Context): Boolean {
         if (FocusGuardAccessibilityService.isRunning) return true
         val expectedComponent = ComponentName(context, FocusGuardAccessibilityService::class.java)
+        val flattened = expectedComponent.flattenToString()
+        val shortFlattened = expectedComponent.flattenToShortString()
+        val enabledServices = runCatching {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            )
+        }.getOrNull().orEmpty()
+        if (enabledServices.isBlank()) return false
+        return enabledServices
+            .split(':')
+            .any { entry ->
+                entry.equals(flattened, ignoreCase = true) ||
+                    entry.equals(shortFlattened, ignoreCase = true)
+            }
+    }
+
+    fun isWebGuardEnabled(context: Context): Boolean {
+        if (WebGuardService.isRunning) return true
+        val expectedComponent = ComponentName(context, WebGuardService::class.java)
         val flattened = expectedComponent.flattenToString()
         val shortFlattened = expectedComponent.flattenToShortString()
         val enabledServices = runCatching {

@@ -292,6 +292,7 @@ fun VesperFocusApp(
                     onRequestExactAlarmPermission = openExactAlarmPermissionSettings,
                     onRequestEnableDeviceAdmin = requestEnableDeviceAdmin,
                     onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
+                    onDismissAppBlockNotice = viewModel::clearAppBlockNotice,
                 )
             }
 
@@ -325,6 +326,9 @@ fun VesperFocusApp(
                     onRefreshInstalledApps = viewModel::refreshInstalledAppsAndUsage,
                     onToggleAppBlocking = viewModel::setAppBlockingEnabled,
                     onRequestRuleChange = viewModel::requestAppRuleChange,
+                    onToggleBlockWebsite = viewModel::setAppRuleBlockWebsite,
+                    onAddBlockedDomain = viewModel::addBlockedDomain,
+                    onRemoveBlockedDomain = viewModel::removeBlockedDomain,
                     onToggleAppPermitted = viewModel::toggleAppPermitted,
                     onCycleAppMode = viewModel::cycleAppPermissionMode,
                     onAddCustomAllowedApp = viewModel::addCustomAllowedApp,

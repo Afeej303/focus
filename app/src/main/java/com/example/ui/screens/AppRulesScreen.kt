@@ -63,13 +63,17 @@ import com.example.data.AppRule
 import com.example.data.AppRuleMode
 import com.example.service.AppRulePolicyEngine
 import com.example.service.InstalledLauncherApp
+import com.example.service.WebGuardEngine
 import com.example.ui.components.AddCustomAllowedAppButton
+import com.example.ui.components.BlockedDomainManagementRow
+import com.example.ui.components.BlockedWebsiteInputCard
 import com.example.ui.components.CustomAllowedAppManagementRow
 import com.example.ui.components.CustomAllowedAppPickerDialog
 import com.example.ui.components.NeuDepth
 import com.example.ui.components.SetupPermissionsBanner
 import com.example.ui.components.TimeLockNoticeBanner
 import com.example.ui.components.VesperToggleSwitch
+import com.example.ui.components.WebGuardDisabledHintRow
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
 import com.example.ui.state.SetupPermissionPromptState
@@ -96,7 +100,10 @@ fun AppRulesScreen(
     usedTodayMillisByPackage: Map<String, Long>,
     onRefreshInstalledApps: () -> Unit,
     onToggleAppBlocking: (Boolean) -> Unit,
-    onRequestRuleChange: (packageName: String, mode: AppRuleMode?, limitMinutes: Int?) -> Unit,
+    onRequestRuleChange: (packageName: String, mode: AppRuleMode?, limitMinutes: Int?, blockWebsite: Boolean) -> Unit,
+    onToggleBlockWebsite: (packageName: String, blockWebsite: Boolean) -> Unit = { _, _ -> },
+    onAddBlockedDomain: (String) -> Unit = {},
+    onRemoveBlockedDomain: (String) -> Unit = {},
     onToggleAppPermitted: (AllowedAppRuleEntity) -> Unit = {},
     onCycleAppMode: (AllowedAppRuleEntity) -> Unit = {},
     onAddCustomAllowedApp: (String, String) -> Unit = { _, _ -> },
@@ -400,8 +407,16 @@ fun AppRulesScreen(
                             rule = rule,
                             usedTodayMillis = usedMillis,
                             hasUsageAccess = uiState.hasUsageAccessPermission,
+                            hasWebGuardEnabled = uiState.hasWebGuardEnabled || uiState.isWebGuardRunning,
                             isTimeLockActive = uiState.isTimeLockActive,
                             onClick = { editingApp = app },
+                            onToggleBlockWebsite = { enabled ->
+                                onToggleBlockWebsite(app.packageName, enabled)
+                            },
+                            onOpenSettings = {
+                                showManageRules = false
+                                onOpenSettings()
+                            },
                         )
                     }
                 }
@@ -494,6 +509,70 @@ fun AppRulesScreen(
                     }
                 }
 
+                item(key = "blocked_websites_section_header") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.blocked_websites_section_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = VesperOnSurface,
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.blocked_websites_count_badge,
+                                    uiState.blockedDomains.size,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (uiState.blockedDomains.isNotEmpty()) VesperPrimary else VesperOnSurfaceVariant,
+                            )
+                        }
+
+                        if (!uiState.hasWebGuardEnabled && !uiState.isWebGuardRunning) {
+                            WebGuardDisabledHintRow(onOpenSettings = onOpenSettings)
+                        }
+
+                        BlockedWebsiteInputCard(onAddDomain = onAddBlockedDomain)
+                    }
+                }
+
+                if (uiState.blockedDomains.isEmpty()) {
+                    item(key = "blocked_websites_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("blocked_websites_empty_card")
+                                .neuPressed(
+                                    cornerRadius = 20.dp,
+                                    backgroundColor = VesperSurfaceContainerLow,
+                                )
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.blocked_websites_empty_text),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VesperOnSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = uiState.blockedDomains,
+                        key = { "blocked_domain_${it.domain}" },
+                    ) { domainEntity ->
+                        BlockedDomainManagementRow(
+                            entity = domainEntity,
+                            isTimeLockActive = uiState.isTimeLockActive,
+                            onRemove = { onRemoveBlockedDomain(domainEntity.domain) },
+                        )
+                    }
+                }
+
                 item(key = "focus_allowlist_section_header") {
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
@@ -573,10 +652,16 @@ fun AppRulesScreen(
         AppRuleEditorDialog(
             app = targetApp,
             existingRule = rulesByPackage[targetApp.packageName],
+            hasWebGuardEnabled = uiState.hasWebGuardEnabled || uiState.isWebGuardRunning,
             isTimeLockActive = uiState.isTimeLockActive,
+            onOpenSettings = {
+                editingApp = null
+                showManageRules = false
+                onOpenSettings()
+            },
             onDismiss = { editingApp = null },
-            onConfirm = { mode, limitMinutes ->
-                onRequestRuleChange(targetApp.packageName, mode, limitMinutes)
+            onConfirm = { mode, limitMinutes, blockWebsite ->
+                onRequestRuleChange(targetApp.packageName, mode, limitMinutes, blockWebsite)
                 editingApp = null
             },
         )
@@ -646,8 +731,11 @@ private fun InstalledAppRuleRow(
     rule: AppRule?,
     usedTodayMillis: Long,
     hasUsageAccess: Boolean,
+    hasWebGuardEnabled: Boolean,
     isTimeLockActive: Boolean,
     onClick: () -> Unit,
+    onToggleBlockWebsite: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val usedMinutes = (usedTodayMillis / 60_000L).toInt().coerceAtLeast(0)
     val limitReached = rule?.mode == AppRuleMode.DAILY_LIMIT &&
@@ -799,6 +887,72 @@ private fun InstalledAppRuleRow(
                 )
             }
         }
+
+        if (rule != null) {
+            val builtInDomains = remember(app.packageName) {
+                WebGuardEngine.builtInDomainsForPackage(app.packageName)
+            }
+            val websiteSubtitle = if (builtInDomains.isNotEmpty()) {
+                stringResource(R.string.app_rule_block_website_domains_desc, builtInDomains.joinToString(", "))
+            } else {
+                stringResource(R.string.app_rule_block_website_generic_desc)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .neuPressed(
+                        cornerRadius = 14.dp,
+                        backgroundColor = VesperSurfaceContainerLow,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_rule_block_website_title),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VesperOnSurface,
+                        )
+                        if (isTimeLockActive && rule.blockWebsite) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = stringResource(R.string.time_lock_locked_cd),
+                                tint = VesperPrimary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = websiteSubtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VesperOnSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                VesperToggleSwitch(
+                    checked = rule.blockWebsite,
+                    onCheckedChange = { onToggleBlockWebsite(!rule.blockWebsite) },
+                    modifier = Modifier.testTag("block_website_toggle_${app.packageName}"),
+                )
+            }
+
+            if (rule.blockWebsite && !hasWebGuardEnabled) {
+                WebGuardDisabledHintRow(onOpenSettings = onOpenSettings)
+            }
+        }
     }
 }
 
@@ -807,9 +961,11 @@ private fun InstalledAppRuleRow(
 private fun AppRuleEditorDialog(
     app: InstalledLauncherApp,
     existingRule: AppRule?,
+    hasWebGuardEnabled: Boolean,
     isTimeLockActive: Boolean,
+    onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (mode: AppRuleMode?, limitMinutes: Int?) -> Unit,
+    onConfirm: (mode: AppRuleMode?, limitMinutes: Int?, blockWebsite: Boolean) -> Unit,
 ) {
     var selectedMode by remember(app.packageName) { mutableStateOf(existingRule?.mode) }
     var limitMinutes by remember(app.packageName) {
@@ -817,12 +973,16 @@ private fun AppRuleEditorDialog(
             existingRule?.takeIf { it.mode == AppRuleMode.DAILY_LIMIT }?.limitMinutes ?: 30,
         )
     }
+    var blockWebsite by remember(app.packageName) {
+        mutableStateOf(existingRule?.blockWebsite ?: true)
+    }
 
     val proposedRule = selectedMode?.let { mode ->
         AppRule(
             packageName = app.packageName,
             mode = mode,
             limitMinutes = if (mode == AppRuleMode.BLOCKED) 0 else limitMinutes,
+            blockWebsite = blockWebsite,
         )
     }
     val isLoosening = AppRulePolicyEngine.isLooseningChange(existingRule, proposedRule)
@@ -1002,6 +1162,71 @@ private fun AppRuleEditorDialog(
                 }
             }
 
+            if (selectedMode != null) {
+                val builtInDomains = remember(app.packageName) {
+                    WebGuardEngine.builtInDomainsForPackage(app.packageName)
+                }
+                val websiteSubtitle = if (builtInDomains.isNotEmpty()) {
+                    stringResource(R.string.app_rule_block_website_domains_desc, builtInDomains.joinToString(", "))
+                } else {
+                    stringResource(R.string.app_rule_block_website_generic_desc)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .neuPressed(
+                                cornerRadius = 16.dp,
+                                backgroundColor = VesperSurfaceContainerLow,
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.app_rule_block_website_title),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VesperOnSurface,
+                                )
+                                if (isTimeLockActive && existingRule?.blockWebsite == true) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = stringResource(R.string.time_lock_locked_cd),
+                                        tint = VesperPrimary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = websiteSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VesperOnSurfaceVariant,
+                            )
+                        }
+                        VesperToggleSwitch(
+                            checked = blockWebsite,
+                            onCheckedChange = { blockWebsite = !blockWebsite },
+                            modifier = Modifier.testTag("editor_block_website_toggle"),
+                        )
+                    }
+
+                    if (blockWebsite && !hasWebGuardEnabled) {
+                        WebGuardDisabledHintRow(onOpenSettings = onOpenSettings)
+                    }
+                }
+            }
+
             if (isTimeLockActive) {
                 Box(
                     modifier = Modifier
@@ -1063,6 +1288,7 @@ private fun AppRuleEditorDialog(
                             onConfirm(
                                 selectedMode,
                                 if (selectedMode == AppRuleMode.DAILY_LIMIT) limitMinutes else null,
+                                blockWebsite,
                             )
                         }
                         .padding(vertical = 13.dp),

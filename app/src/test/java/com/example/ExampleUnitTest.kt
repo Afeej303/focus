@@ -2384,11 +2384,13 @@ class ExampleUnitTest {
         assertEquals(45, prefs.customDurationMinutes)
         assertEquals(45 * 60, prefs.activeSessionMaxSeconds)
         assertEquals(45 * 60, prefs.activeSessionRemainingSeconds)
+        assertEquals("", prefs.activeSessionUntilLabel)
 
         val timer = ActiveTimerState()
         assertEquals(45 * 60, timer.remainingSeconds)
         assertEquals(45 * 60, timer.maxSeconds)
         assertEquals("45:00", timer.formattedTime)
+        assertEquals("", timer.untilLabel)
     }
 
     @Test
@@ -2566,6 +2568,91 @@ class ExampleUnitTest {
         )
         assertTrue(okResult is TimeLockActivationResult.Activated)
         assertTrue(TimeLockEngine.isActive((okResult as TimeLockActivationResult.Activated).state, t0))
+    }
+
+    @Test
+    fun degradedMode_activeWhenTimeLockActiveWithNoAppRules() {
+        // Time Lock active + Accessibility off + 0 app rules -> degraded regardless of App blocking switch
+        assertTrue(
+            FocusGuardEvaluator.isDegradedAppRulesMode(
+                accessibilityRunning = false,
+                appRuleCount = 0,
+                appBlockingEnabled = true,
+                isTimeLockActive = true,
+            ),
+        )
+        assertTrue(
+            FocusGuardEvaluator.isDegradedAppRulesMode(
+                accessibilityRunning = false,
+                appRuleCount = 0,
+                appBlockingEnabled = false,
+                isTimeLockActive = true,
+            ),
+        )
+        // Accessibility running -> never degraded even with Time Lock active
+        assertFalse(
+            FocusGuardEvaluator.isDegradedAppRulesMode(
+                accessibilityRunning = true,
+                appRuleCount = 0,
+                appBlockingEnabled = false,
+                isTimeLockActive = true,
+            ),
+        )
+
+        // Fallback evaluation with isTimeLockActive = true and no app rules denies Settings,
+        // package installers, and OEM restricted packages even when App blocking is off
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val restrictedPackages = listOf(
+            "com.android.settings",
+            "com.google.android.packageinstaller",
+            "com.samsung.android.lool",
+            "com.iqoo.secure",
+            "com.vivo.permissionmanager",
+            "com.huawei.systemmanager",
+        )
+        restrictedPackages.forEach { pkg ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = false,
+                autoTimeEnabled = true,
+                appRulesByPackage = emptyMap(),
+                isTimeLockActive = true,
+            )
+            assertTrue("Expected degraded Time Lock fallback to deny $pkg", decision.shouldBlock)
+            assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
+        }
+    }
+
+    @Test
+    fun degradedMode_notActiveWhenNoTimeLockAndNoAppRules() {
+        assertFalse(
+            FocusGuardEvaluator.isDegradedAppRulesMode(
+                accessibilityRunning = false,
+                appRuleCount = 0,
+                appBlockingEnabled = true,
+                isTimeLockActive = false,
+            ),
+        )
+        assertFalse(
+            FocusGuardEvaluator.isDegradedAppRulesMode(
+                accessibilityRunning = false,
+                appRuleCount = 0,
+                appBlockingEnabled = false,
+                isTimeLockActive = false,
+            ),
+        )
+        assertFalse(
+            FocusGuardEvaluator.isDegradedAppRulesMode(
+                accessibilityRunning = true,
+                appRuleCount = 0,
+                appBlockingEnabled = true,
+                isTimeLockActive = false,
+            ),
+        )
     }
 }
 

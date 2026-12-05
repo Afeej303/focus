@@ -48,6 +48,7 @@ import com.example.ui.components.TimeLockExtendDialog
 import com.example.ui.components.TimeLockNoticeBanner
 import com.example.ui.components.TimeLockSetupDialog
 import com.example.ui.components.VesperToggleSwitch
+import com.example.ui.components.WebGuardSettingsCard
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
 import com.example.ui.state.SetupPermissionPromptState
@@ -269,6 +270,18 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            item(key = "web_guard_section") {
+                Spacer(modifier = Modifier.height(4.dp))
+                WebGuardSettingsCard(
+                    isWebGuardRunning = uiState.isWebGuardRunning,
+                    isWebGuardEnabled = uiState.hasWebGuardEnabled,
+                    installedBrowsers = uiState.installedBrowsers,
+                    browserDetectionStatus = uiState.browserDetectionStatus,
+                    nowMillis = uiState.effectiveNowMillis,
+                    onOpenAccessibilitySettings = onRequestAccessibilityGuard,
+                )
             }
 
             item(key = "time_lock_section") {

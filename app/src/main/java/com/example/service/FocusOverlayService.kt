@@ -257,6 +257,8 @@ class FocusOverlayService : Service() {
             state.copy(customAllowedApps = customApps)
         }.combine(repo.packageRules) { state, pkgRules ->
             state.copy(packageRules = pkgRules)
+        }.combine(FocusSessionController.appBlockNotice) { state, notice ->
+            state.copy(appBlockNotice = notice)
         }
 
         val composeView = ComposeView(this).apply {
@@ -311,6 +313,7 @@ class FocusOverlayService : Service() {
                                     onSelectAmbientTrack = FocusSessionController::selectAmbientTrack,
                                     onOpenRules = {},
                                     onRequestOverlayPermission = {},
+                                    onDismissAppBlockNotice = FocusSessionController::clearAppBlockNotice,
                                 )
                             }
                         }

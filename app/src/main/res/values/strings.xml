@@ -237,7 +237,7 @@
     <!-- Degraded Mode Notification -->
     <string name="degraded_guard_channel_name">Focus Guard Status</string>
     <string name="degraded_guard_notification_title">Guard is off</string>
-    <string name="degraded_guard_notification_body">Accessibility Guard is disabled. Using fallback app rule checks while the screen is on. Tap to re-enable.</string>
+    <string name="degraded_guard_notification_body">Accessibility Guard is disabled. Using fallback protection checks while the screen is on. Tap to re-enable.</string>
 
     <!-- Custom Focus Allowlist Apps -->
     <string name="custom_allowlist_add_cta">Add app</string>
@@ -324,6 +324,46 @@
     <string name="permissions_recommended_exact_alarm_note">Recommended: Alarms &amp; reminders (ends the lock on time)</string>
     <string name="permissions_recommended_exact_alarm_title">Alarms &amp; reminders (Recommended)</string>
     <string name="permissions_recommended_exact_alarm_desc">Ends the lock on time</string>
+
+    <!-- Website Guard (Opt-in Browser Address Bar Service) -->
+    <string name="web_guard_service_label">Vesper Website Guard</string>
+    <string name="web_guard_service_desc">Reads only the browser address bar to block listed websites and sites of blocked apps. Nothing is stored or sent off your device.</string>
+    <string name="settings_web_guard_title">Website guard</string>
+    <string name="settings_web_guard_status_on">Active</string>
+    <string name="settings_web_guard_status_off">Off</string>
+    <string name="settings_web_guard_disclosure">Optional. Reads only the browser address bar to block listed websites and sites of blocked apps. No URLs, browsing history, or page content are stored or sent off your device.</string>
+    <string name="settings_web_guard_open_accessibility_cta">Open Accessibility settings</string>
+    <string name="settings_web_guard_restricted_note">Android 13+ sideloaded installs: if the toggle is grayed out, open App info → ⋮ → Allow restricted settings first.</string>
+    <string name="settings_web_guard_browsers_header">Browser detection</string>
+    <string name="settings_web_guard_browser_detected">%1$s: address bar detected %2$s</string>
+    <string name="settings_web_guard_browser_not_detected">%1$s: not detected yet</string>
+    <string name="settings_web_guard_no_browsers">No installed browsers detected yet.</string>
+    <string name="settings_web_guard_just_now">just now</string>
+    <string name="settings_web_guard_minutes_ago">%1$d min ago</string>
+    <string name="settings_web_guard_hours_ago">%1$d hr ago</string>
+    <string name="settings_web_guard_days_ago">%1$d d ago</string>
+
+    <!-- Apps Tab: Website Blocking & Custom Blocked Domains -->
+    <string name="app_rule_block_website_title">Also block website</string>
+    <string name="app_rule_block_website_domains_desc">Blocks %1$s in browsers</string>
+    <string name="app_rule_block_website_generic_desc">Block matching website in browsers when supported</string>
+    <string name="web_guard_off_hint">Website guard is off — enable it in Settings to enforce in browsers.</string>
+    <string name="web_guard_off_hint_cta">Settings</string>
+    <string name="blocked_websites_section_title">Blocked websites</string>
+    <string name="blocked_websites_count_badge">%1$d blocked</string>
+    <string name="blocked_websites_input_hint">Add domain (e.g. reddit.com)</string>
+    <string name="blocked_websites_add_cta">Add</string>
+    <string name="blocked_websites_remove_cta">Remove</string>
+    <string name="blocked_websites_invalid_domain">Enter a valid domain such as reddit.com or youtube.com.</string>
+    <string name="blocked_websites_empty_text">No custom websites blocked yet. Add a domain above to block it in browsers.</string>
+
+    <!-- Website Blocked Screen -->
+    <string name="web_block_blocked_badge">Website blocked</string>
+    <string name="web_block_daily_limit_badge">Website blocked · Daily limit reached</string>
+    <string name="web_block_blocked_body">%1$s is blocked by your Vesper Focus website rules.</string>
+    <string name="web_block_daily_limit_body">%1$s is blocked because today\'s %2$dm app limit (%3$dm used) has been reached. Access resets at midnight.</string>
+    <string name="web_block_focus_banner">%1$s is blocked by your website rules.</string>
 </resources>
+
 
 

@@ -109,7 +109,8 @@ fun SchedulesAndTimersScreen(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        val isWide = maxWidth >= 720.dp
+        val isWide = maxWidth >= 720.dp && maxWidth > maxHeight
+        val isTabletWidth = maxWidth >= 600.dp
 
         if (isWide) {
             Column(
@@ -182,10 +183,11 @@ fun SchedulesAndTimersScreen(
                 }
             }
         } else {
+            val portraitMaxWidth = if (isTabletWidth) 600.dp else 480.dp
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 480.dp),
+                    .widthIn(max = portraitMaxWidth),
                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {

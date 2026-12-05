@@ -9,7 +9,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppRuleMode
+import com.example.data.BlockedDomainEntity
 import com.example.data.FocusPreferencesStore
 import com.example.data.FocusRepository
 import com.example.data.FocusScheduleEntity
@@ -315,4 +320,112 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         assertEquals(7, activatedDays)
     }
+
+    @Test
+    fun roomMigration_5To6_preservesAppRulesWithBlockWebsiteTrueAndCreatesBlockedDomainsTable() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "vesper_migration_5_6_test.db"
+        context.deleteDatabase(dbName)
+
+        // Create a version-5 schema matching VesperFocusDatabase v5 prior to MIGRATION_5_6
+        val v5Callback = object : SupportSQLiteOpenHelper.Callback(5) {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `focus_schedules` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `hour24` INTEGER NOT NULL,
+                        `minute` INTEGER NOT NULL,
+                        `durationMinutes` INTEGER NOT NULL,
+                        `daysMask` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `oneTimeTriggerAtMillis` INTEGER
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `allowed_app_rules` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `iconKey` TEXT NOT NULL,
+                        `isPermitted` INTEGER NOT NULL,
+                        `permissionMode` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `app_rules` (
+                        `packageName` TEXT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `limitMinutes` INTEGER NOT NULL,
+                        PRIMARY KEY(`packageName`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `custom_allowed_apps` (
+                        `packageName` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `addedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`packageName`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "INSERT INTO `app_rules` (`packageName`, `mode`, `limitMinutes`) VALUES ('com.google.android.youtube', 'BLOCKED', 0)",
+                )
+                db.execSQL(
+                    "INSERT INTO `app_rules` (`packageName`, `mode`, `limitMinutes`) VALUES ('com.instagram.android', 'DAILY_LIMIT', 30)",
+                )
+            }
+
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(v5Callback)
+                .build(),
+        )
+        helper.writableDatabase.close()
+        helper.close()
+
+        // Open with Room at version 6 using MIGRATION_5_6 (validates full schema match!)
+        val migratedDb = Room.databaseBuilder(context, VesperFocusDatabase::class.java, dbName)
+            .addMigrations(VesperFocusDatabase.MIGRATION_5_6)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = migratedDb.focusDao()
+            val rules = dao.getAllPackageRulesOnce().associateBy { it.packageName }
+            assertEquals(2, rules.size)
+            val yt = rules["com.google.android.youtube"]
+            assertNotNull(yt)
+            assertEquals(AppRuleMode.BLOCKED, yt!!.mode)
+            assertTrue("Existing app_rules rows must default blockWebsite=true after 5->6 migration", yt.blockWebsite)
+
+            val ig = rules["com.instagram.android"]
+            assertNotNull(ig)
+            assertEquals(AppRuleMode.DAILY_LIMIT, ig!!.mode)
+            assertEquals(30, ig.limitMinutes)
+            assertTrue(ig.blockWebsite)
+
+            // Verify blocked_domains table CRUD works cleanly
+            assertTrue(dao.getAllBlockedDomainsOnce().isEmpty())
+            dao.upsertBlockedDomain(BlockedDomainEntity("reddit.com"))
+            assertEquals(listOf("reddit.com"), dao.getAllBlockedDomainsOnce().map { it.domain })
+            dao.deleteBlockedDomain("reddit.com")
+            assertTrue(dao.getAllBlockedDomainsOnce().isEmpty())
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
 }
+

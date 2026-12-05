@@ -35,7 +35,7 @@ data class FocusPreferences(
     val activeSessionTitle: String = "Deep Work",
     val activeSessionMaxSeconds: Int = 45 * 60,
     val activeSessionRemainingSeconds: Int = 45 * 60,
-    val activeSessionUntilLabel: String = "Until 09:00 AM",
+    val activeSessionUntilLabel: String = "",
     val focusNotesText: String = "",
 )
 
@@ -104,7 +104,7 @@ class FocusPreferencesStore(private val context: Context) {
             activeSessionTitle = prefs[Keys.ACTIVE_SESSION_TITLE] ?: "Deep Work",
             activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: (45 * 60),
             activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: (45 * 60),
-            activeSessionUntilLabel = prefs[Keys.ACTIVE_SESSION_UNTIL_LABEL] ?: "Until 09:00 AM",
+            activeSessionUntilLabel = prefs[Keys.ACTIVE_SESSION_UNTIL_LABEL] ?: "",
             focusNotesText = prefs[Keys.FOCUS_NOTES_TEXT] ?: "",
         )
     }

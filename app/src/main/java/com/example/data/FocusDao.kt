@@ -68,5 +68,17 @@ interface FocusDao {
 
     @Query("DELETE FROM custom_allowed_apps WHERE packageName = :packageName")
     suspend fun deleteCustomAllowedApp(packageName: String)
+
+    @Query("SELECT * FROM blocked_domains ORDER BY domain COLLATE NOCASE ASC")
+    fun getAllBlockedDomains(): Flow<List<BlockedDomainEntity>>
+
+    @Query("SELECT * FROM blocked_domains ORDER BY domain COLLATE NOCASE ASC")
+    suspend fun getAllBlockedDomainsOnce(): List<BlockedDomainEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBlockedDomain(domain: BlockedDomainEntity)
+
+    @Query("DELETE FROM blocked_domains WHERE domain = :domain")
+    suspend fun deleteBlockedDomain(domain: String)
 }
 
