@@ -2,10 +2,15 @@ package com.example
 
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
+import com.example.data.FocusPreferences
 import com.example.service.AppRulePolicyEngine
+import com.example.service.BlockReason
+import com.example.service.FocusGuardEvaluator
+import com.example.service.ScanSchedulerHandler
 import com.example.service.TimeLockEngine
 import com.example.service.WebBlockSource
 import com.example.service.WebGuardEngine
+import com.example.service.WebGuardScanThrottle
 import com.example.service.WebNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -513,5 +518,320 @@ class WebGuardUnitTest {
                 createBlockedDomains.contains("PRIMARY KEY(`domain`)"),
         )
     }
+
+    // -------------------------------------------------------------------------
+    // 6. WebGuardScanThrottle Scheduling Tests (Fake Clock + Fake Handler)
+    // -------------------------------------------------------------------------
+
+    private class FakeClock {
+        var nowMs: Long = 0L
+        fun advanceBy(deltaMs: Long) {
+            nowMs += deltaMs
+        }
+    }
+
+    private class FakeScanSchedulerHandler(
+        private val clock: FakeClock,
+    ) : ScanSchedulerHandler {
+        data class ScheduledTask(val runAtMs: Long, val runnable: Runnable)
+
+        private val queue = mutableListOf<ScheduledTask>()
+
+        val pendingCount: Int
+            get() = queue.size
+
+        override fun postDelayed(delayMs: Long, runnable: Runnable) {
+            queue.add(ScheduledTask(runAtMs = clock.nowMs + delayMs, runnable = runnable))
+            queue.sortBy { it.runAtMs }
+        }
+
+        override fun removeCallbacks(runnable: Runnable) {
+            queue.removeAll { it.runnable === runnable }
+        }
+
+        fun runDueTasks() {
+            while (true) {
+                val next = queue.firstOrNull { it.runAtMs <= clock.nowMs } ?: break
+                queue.remove(next)
+                next.runnable.run()
+            }
+        }
+
+        fun advanceAndRunTo(targetMs: Long) {
+            while (true) {
+                val next = queue.firstOrNull { it.runAtMs <= targetMs } ?: break
+                clock.nowMs = maxOf(clock.nowMs, next.runAtMs)
+                queue.remove(next)
+                next.runnable.run()
+            }
+            if (clock.nowMs < targetMs) {
+                clock.nowMs = targetMs
+            }
+        }
+    }
+
+    @Test
+    fun webGuardThrottle_continuousContentChangesScanAtMostEvery500msAndNeverStarve() {
+        val clock = FakeClock()
+        val handler = FakeScanSchedulerHandler(clock)
+        val scanLog = mutableListOf<Pair<Long, String>>()
+        val throttle = WebGuardScanThrottle(
+            clock = { clock.nowMs },
+            handler = handler,
+            onScan = { pkg -> scanLog += (clock.nowMs to pkg) },
+        )
+
+        // Simulate continuous content-change events arriving every 100ms for 2200ms
+        // (would starve a debounce completely; throttle must scan every 500ms and within 1000ms).
+        for (t in 0L..2_200L step 100L) {
+            handler.advanceAndRunTo(t)
+            throttle.onWindowContentChanged("com.android.chrome")
+        }
+        // Let the final trailing scan fire
+        handler.advanceAndRunTo(3_000L)
+
+        assertEquals(
+            listOf(0L, 500L, 1_000L, 1_500L, 2_000L, 2_500L),
+            scanLog.map { it.first },
+        )
+        // Verify consecutive scan spacing is >= 500ms and <= 1000ms
+        for (i in 1 until scanLog.size) {
+            val delta = scanLog[i].first - scanLog[i - 1].first
+            assertTrue("Scans must be at least 500ms apart, got $delta", delta >= 500L)
+            assertTrue("Guaranteed scan must occur within 1000ms, got $delta", delta <= 1_000L)
+        }
+    }
+
+    @Test
+    fun webGuardThrottle_windowStateChangedScansImmediatelyAndCancelsPendingContentScan() {
+        val clock = FakeClock()
+        val handler = FakeScanSchedulerHandler(clock)
+        val scanLog = mutableListOf<Pair<Long, String>>()
+        val throttle = WebGuardScanThrottle(
+            clock = { clock.nowMs },
+            handler = handler,
+            onScan = { pkg -> scanLog += (clock.nowMs to pkg) },
+        )
+
+        // Window state change at t=0 scans immediately
+        throttle.onWindowStateChanged("com.android.chrome")
+        assertEquals(listOf(0L to "com.android.chrome"), scanLog)
+
+        // Content changes at t=100 and t=150 schedule a single trailing scan for t=500
+        clock.nowMs = 100L
+        throttle.onWindowContentChanged("com.android.chrome")
+        assertEquals(1, handler.pendingCount)
+        clock.nowMs = 150L
+        throttle.onWindowContentChanged("com.android.chrome")
+        assertEquals(1, handler.pendingCount)
+        assertEquals(1, scanLog.size)
+
+        // Window state change at t=200 MUST scan immediately and cancel pending t=500 scan
+        clock.nowMs = 200L
+        throttle.onWindowStateChanged("org.mozilla.firefox")
+        assertEquals(0, handler.pendingCount)
+        assertEquals(
+            listOf(0L to "com.android.chrome", 200L to "org.mozilla.firefox"),
+            scanLog,
+        )
+
+        // Advancing past t=500 must NOT trigger the cancelled scan
+        handler.advanceAndRunTo(600L)
+        assertEquals(2, scanLog.size)
+
+        // Next content change at t=650 is throttled against t=200 (450ms elapsed -> fires at t=700)
+        clock.nowMs = 650L
+        throttle.onWindowContentChanged("org.mozilla.firefox")
+        assertEquals(2, scanLog.size)
+        handler.advanceAndRunTo(699L)
+        assertEquals(2, scanLog.size)
+        handler.advanceAndRunTo(700L)
+        assertEquals(3, scanLog.size)
+        assertEquals(700L to "org.mozilla.firefox", scanLog.last())
+    }
+
+    @Test
+    fun webGuardThrottle_cancelPendingDropsScheduledTrailingScan() {
+        val clock = FakeClock()
+        val handler = FakeScanSchedulerHandler(clock)
+        val scans = mutableListOf<Long>()
+        val throttle = WebGuardScanThrottle(
+            clock = { clock.nowMs },
+            handler = handler,
+            onScan = { scans += clock.nowMs },
+        )
+
+        throttle.onWindowStateChanged("com.android.chrome")
+        clock.nowMs = 100L
+        throttle.onWindowContentChanged("com.android.chrome")
+        assertEquals(1, handler.pendingCount)
+
+        throttle.cancelPending()
+        assertEquals(0, handler.pendingCount)
+        handler.advanceAndRunTo(2_000L)
+        assertEquals(listOf(0L), scans)
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Block Installed Web Apps (WebAPKs) & Time Lock Loosening Tests
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun blockInstalledWebApps_defaultsOnAndBlocksWebApksOutsideAllowlistWhenRulesHaveBlockWebsite() {
+        assertTrue("Block installed web apps must default to ON", FocusPreferences().blockInstalledWebApps)
+
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+        val webApkPkg = "org.chromium.webapk.a91bc4f20e"
+        val ruleWithWebsiteOn = mapOf(
+            "com.google.android.youtube" to AppRule(
+                packageName = "com.google.android.youtube",
+                mode = AppRuleMode.BLOCKED,
+                limitMinutes = 0,
+                blockWebsite = true,
+            ),
+        )
+        val ruleWithWebsiteOff = mapOf(
+            "com.google.android.youtube" to AppRule(
+                packageName = "com.google.android.youtube",
+                mode = AppRuleMode.BLOCKED,
+                limitMinutes = 0,
+                blockWebsite = false,
+            ),
+        )
+
+        // 1. App blocking ON + blockInstalledWebApps ON + rule with blockWebsite=true + outside allowlist -> BLOCKED
+        val blocked = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = webApkPkg,
+            ownPackageName = ownPkg,
+            allowedExternalPackages = setOf("com.google.android.calendar"),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = ruleWithWebsiteOn,
+            blockInstalledWebApps = true,
+        )
+        assertTrue("Expected WebAPK outside allowlist to be blocked", blocked.shouldBlock)
+        assertEquals(BlockReason.APP_RULE_BLOCKED, blocked.reason)
+        assertEquals(webApkPkg, blocked.blockedPackageName)
+
+        // 2. WebAPK explicitly inside allowlist -> ALLOWED
+        val allowlisted = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = webApkPkg,
+            ownPackageName = ownPkg,
+            allowedExternalPackages = setOf(webApkPkg),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = ruleWithWebsiteOn,
+            blockInstalledWebApps = true,
+        )
+        assertFalse("Allowlisted WebAPK must not be blocked by WebAPK rule", allowlisted.shouldBlock)
+
+        // 3. Switch turned OFF -> ALLOWED
+        val switchOff = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = webApkPkg,
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = ruleWithWebsiteOn,
+            blockInstalledWebApps = false,
+        )
+        assertFalse("WebAPK must be allowed when Block installed web apps is OFF", switchOff.shouldBlock)
+
+        // 4. App blocking master switch OFF -> ALLOWED
+        val masterOff = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = webApkPkg,
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = ruleWithWebsiteOn,
+            blockInstalledWebApps = true,
+        )
+        assertFalse("WebAPK must be allowed when App blocking is OFF", masterOff.shouldBlock)
+
+        // 5. No rule has blockWebsite=true (either empty rules or all blockWebsite=false) -> ALLOWED
+        val noWebsiteRules = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = webApkPkg,
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = ruleWithWebsiteOff,
+            blockInstalledWebApps = true,
+        )
+        assertFalse("WebAPK must be allowed when no rule has blockWebsite=true", noWebsiteRules.shouldBlock)
+
+        val emptyRules = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = webApkPkg,
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = emptyMap(),
+            blockInstalledWebApps = true,
+        )
+        assertFalse("WebAPK must be allowed when there are no app rules", emptyRules.shouldBlock)
+
+        // 6. Regular non-WebAPK package (e.g. Chrome) is NOT blocked by WebAPK prefix check
+        val chromeDecision = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.chrome",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = true,
+            autoTimeEnabled = true,
+            appRulesByPackage = ruleWithWebsiteOn,
+            blockInstalledWebApps = true,
+        )
+        assertFalse("Regular browser package must not match WebAPK prefix", chromeDecision.shouldBlock)
+    }
+
+    @Test
+    fun blockInstalledWebApps_turningOffIsLooseningUnderTimeLockAndTurningOnIsTightening() {
+        val t0 = 1_760_000_000_000L
+        val locked = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 7, effectiveNowMillis = t0)
+
+        // Turning OFF (true -> false) is loosening -> blocked while Time Lock is active
+        val turningOffLoosening = AppRulePolicyEngine.isBlockInstalledWebAppsChangeLoosening(
+            currentlyEnabled = true,
+            proposedEnabled = false,
+        )
+        assertTrue(turningOffLoosening)
+        assertTrue(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = turningOffLoosening,
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+
+        // Turning ON (false -> true) is tightening -> allowed while Time Lock is active
+        val turningOnLoosening = AppRulePolicyEngine.isBlockInstalledWebAppsChangeLoosening(
+            currentlyEnabled = false,
+            proposedEnabled = true,
+        )
+        assertFalse(turningOnLoosening)
+        assertFalse(
+            TimeLockEngine.isChangeBlockedByTimeLock(
+                state = locked,
+                isLoosening = turningOnLoosening,
+                effectiveNowMillis = t0 + 1_000L,
+            ),
+        )
+    }
 }
+
 

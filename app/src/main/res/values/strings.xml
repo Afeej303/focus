@@ -342,6 +342,8 @@
     <string name="settings_web_guard_minutes_ago">%1$d min ago</string>
     <string name="settings_web_guard_hours_ago">%1$d hr ago</string>
     <string name="settings_web_guard_days_ago">%1$d d ago</string>
+    <string name="settings_block_installed_web_apps_title">Block installed web apps</string>
+    <string name="settings_block_installed_web_apps_desc">Blocks installed browser web apps (PWAs) outside your allowlist when website blocking rules are active.</string>
 
     <!-- Apps Tab: Website Blocking & Custom Blocked Domains -->
     <string name="app_rule_block_website_title">Also block website</string>

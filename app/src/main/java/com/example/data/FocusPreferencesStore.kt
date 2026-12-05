@@ -31,6 +31,7 @@ data class FocusPreferences(
     val dimLockScreen: Boolean = true,
     val autoStartSchedules: Boolean = true,
     val appBlockingEnabled: Boolean = true,
+    val blockInstalledWebApps: Boolean = true,
     val pinnedTimeZoneId: String = "",
     val activeSessionTitle: String = "Deep Work",
     val activeSessionMaxSeconds: Int = 45 * 60,
@@ -46,6 +47,7 @@ class FocusPreferencesStore(private val context: Context) {
         val DIM_LOCK_SCREEN = booleanPreferencesKey("dim_lock_screen")
         val AUTO_START_SCHEDULES = booleanPreferencesKey("auto_start_schedules")
         val APP_BLOCKING_ENABLED = booleanPreferencesKey("app_blocking_enabled")
+        val BLOCK_INSTALLED_WEB_APPS = booleanPreferencesKey("block_installed_web_apps")
         val PINNED_TIMEZONE_ID = stringPreferencesKey("pinned_timezone_id")
         val ACTIVE_SESSION_TITLE = stringPreferencesKey("active_session_title")
         val ACTIVE_SESSION_MAX_SECONDS = intPreferencesKey("active_session_max_seconds")
@@ -100,6 +102,7 @@ class FocusPreferencesStore(private val context: Context) {
             dimLockScreen = prefs[Keys.DIM_LOCK_SCREEN] ?: true,
             autoStartSchedules = prefs[Keys.AUTO_START_SCHEDULES] ?: true,
             appBlockingEnabled = prefs[Keys.APP_BLOCKING_ENABLED] ?: true,
+            blockInstalledWebApps = prefs[Keys.BLOCK_INSTALLED_WEB_APPS] ?: true,
             pinnedTimeZoneId = prefs[Keys.PINNED_TIMEZONE_ID].orEmpty(),
             activeSessionTitle = prefs[Keys.ACTIVE_SESSION_TITLE] ?: "Deep Work",
             activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: (45 * 60),
@@ -213,6 +216,12 @@ class FocusPreferencesStore(private val context: Context) {
     suspend fun setAppBlockingEnabled(enabled: Boolean) {
         context.focusDataStore.edit { prefs ->
             prefs[Keys.APP_BLOCKING_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setBlockInstalledWebApps(enabled: Boolean) {
+        context.focusDataStore.edit { prefs ->
+            prefs[Keys.BLOCK_INSTALLED_WEB_APPS] = enabled
         }
     }
 

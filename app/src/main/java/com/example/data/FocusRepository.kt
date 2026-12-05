@@ -188,6 +188,10 @@ class FocusRepository(
         prefsStore.setAppBlockingEnabled(enabled)
     }
 
+    suspend fun setBlockInstalledWebApps(enabled: Boolean) {
+        prefsStore.setBlockInstalledWebApps(enabled)
+    }
+
     suspend fun startSession(
         title: String,
         durationMinutes: Int,

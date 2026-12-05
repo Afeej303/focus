@@ -105,6 +105,7 @@ object FocusSessionController {
     private const val KEY_PINNED_TZ = "pinned_tz"
     private const val KEY_AUTO_START_SCHEDULES = "auto_start_schedules"
     private const val KEY_APP_BLOCKING_ENABLED = "app_blocking_enabled"
+    private const val KEY_BLOCK_INSTALLED_WEB_APPS = "block_installed_web_apps"
     private const val KEY_TIME_LOCK_MODE = "time_lock_mode"
     private const val KEY_TIME_LOCK_UNTIL = "time_lock_until"
     private const val KEY_WEB_GUARD_DETECTED_PREFIX = "web_guard_detected_"
@@ -204,6 +205,9 @@ object FocusSessionController {
 
     @Volatile
     private var appBlockingEnabledCache: Boolean = true
+
+    @Volatile
+    private var blockInstalledWebAppsCache: Boolean = true
 
     @Volatile
     private var timeLockStateSnapshot: TimeLockState = TimeLockState()
@@ -753,6 +757,7 @@ object FocusSessionController {
             customAllowedAppsSnapshot = customAllowed
             preferencesSnapshot = prefs
             appBlockingEnabledCache = prefs.appBlockingEnabled
+            blockInstalledWebAppsCache = prefs.blockInstalledWebApps
             dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
             resolvedSettingsPackagesCache = FocusGuardEvaluator.resolveDateSettingsPackages(appContext)
             allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(
@@ -772,6 +777,13 @@ object FocusSessionController {
         }
         writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
         syncDegradedModeState(appContext)
+    }
+
+    fun setBlockInstalledWebAppsCache(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        blockInstalledWebAppsCache = enabled
+        preferencesSnapshot = preferencesSnapshot.copy(blockInstalledWebApps = enabled)
+        writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
     }
 
     fun updateTimeLockStateCache(context: Context, state: TimeLockState) {
@@ -853,6 +865,7 @@ object FocusSessionController {
             },
             className = className,
             isTimeLockActive = isTimeLockActive,
+            blockInstalledWebApps = blockInstalledWebAppsCache,
         )
 
         if (decision.shouldBlock) {
@@ -970,6 +983,7 @@ object FocusSessionController {
                 }
             },
             isTimeLockActive = isTimeLockActive,
+            blockInstalledWebApps = blockInstalledWebAppsCache,
         )
     }
 
@@ -1955,6 +1969,7 @@ object FocusSessionController {
             }
             pinnedTimeZoneIdSnapshot = pinnedTz
             appBlockingEnabledCache = sp.getBoolean(KEY_APP_BLOCKING_ENABLED, true)
+            blockInstalledWebAppsCache = sp.getBoolean(KEY_BLOCK_INSTALLED_WEB_APPS, true)
             timeLockStateSnapshot = TimeLockState(
                 mode = TimeLockMode.fromNameOrDefault(sp.getString(KEY_TIME_LOCK_MODE, null)),
                 lockedUntilMillis = sp.getLong(KEY_TIME_LOCK_UNTIL, 0L),
@@ -1962,6 +1977,7 @@ object FocusSessionController {
             preferencesSnapshot = preferencesSnapshot.copy(
                 autoStartSchedules = sp.getBoolean(KEY_AUTO_START_SCHEDULES, true),
                 appBlockingEnabled = appBlockingEnabledCache,
+                blockInstalledWebApps = blockInstalledWebAppsCache,
                 pinnedTimeZoneId = pinnedTz,
             )
 
@@ -2012,6 +2028,7 @@ object FocusSessionController {
             }
             putBoolean(KEY_AUTO_START_SCHEDULES, preferencesSnapshot.autoStartSchedules)
             putBoolean(KEY_APP_BLOCKING_ENABLED, appBlockingEnabledCache)
+            putBoolean(KEY_BLOCK_INSTALLED_WEB_APPS, blockInstalledWebAppsCache)
             putString(KEY_TIME_LOCK_MODE, timeLockStateSnapshot.mode.name)
             putLong(KEY_TIME_LOCK_UNTIL, timeLockStateSnapshot.lockedUntilMillis)
             if (activeWindow != null) {
@@ -2086,6 +2103,7 @@ object FocusSessionController {
         permittedAppRulesSnapshot = emptyList()
         customAllowedAppsSnapshot = customAllowed
         appBlockingEnabledCache = prefs.appBlockingEnabled
+        blockInstalledWebAppsCache = prefs.blockInstalledWebApps
         dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
         resolvedSettingsPackagesCache = FocusGuardEvaluator.resolveDateSettingsPackages(appContext)
         allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(
@@ -2141,6 +2159,7 @@ object FocusSessionController {
                 pinnedTimeZoneIdSnapshot = resolvedTz
                 preferencesSnapshot = prefs.copy(pinnedTimeZoneId = resolvedTz)
                 appBlockingEnabledCache = prefs.appBlockingEnabled
+                blockInstalledWebAppsCache = prefs.blockInstalledWebApps
                 writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
                 boundaryCache.invalidate()
                 scheduleNextBoundaryWakeJob(appContext)

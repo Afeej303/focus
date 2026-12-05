@@ -179,6 +179,12 @@ object AppRulePolicyEngine {
     /** Removing a custom blocked website domain is always loosening (blocked under Time Lock). */
     fun isBlockedDomainRemoveLoosening(): Boolean = true
 
+    /** Turning off "Block installed web apps" is loosening (blocked under Time Lock); turning on is tightening. */
+    fun isBlockInstalledWebAppsChangeLoosening(
+        currentlyEnabled: Boolean,
+        proposedEnabled: Boolean,
+    ): Boolean = currentlyEnabled && !proposedEnabled
+
     fun normalizeRule(
         packageName: String,
         mode: AppRuleMode?,

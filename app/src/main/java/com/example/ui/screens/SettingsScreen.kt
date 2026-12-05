@@ -68,6 +68,7 @@ fun SettingsScreen(
     onToggleBlockNotifications: (Boolean) -> Unit,
     onToggleDimLockScreen: (Boolean) -> Unit,
     onToggleAutoStartSchedules: (Boolean) -> Unit,
+    onToggleBlockInstalledWebApps: (Boolean) -> Unit = {},
     onRequestOverlayPermission: () -> Unit,
     onRequestAccessibilityGuard: () -> Unit = {},
     onRequestUsageAccess: () -> Unit = {},
@@ -281,6 +282,9 @@ fun SettingsScreen(
                     browserDetectionStatus = uiState.browserDetectionStatus,
                     nowMillis = uiState.effectiveNowMillis,
                     onOpenAccessibilitySettings = onRequestAccessibilityGuard,
+                    blockInstalledWebApps = uiState.preferences.blockInstalledWebApps,
+                    isTimeLockActive = uiState.isTimeLockActive,
+                    onToggleBlockInstalledWebApps = onToggleBlockInstalledWebApps,
                 )
             }
 

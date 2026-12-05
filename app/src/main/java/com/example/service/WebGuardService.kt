@@ -25,12 +25,25 @@ import com.example.BuildConfig
  * - Dynamically restricts `serviceInfo.packageNames` to known browsers union installed HTTPS handlers
  *   (and refreshes on package add/remove), without modifying `canRetrieveWindowContent`.
  * - Scans only while the screen is interactive and at least one blockable website exists, with
- *   debounced content-changed handling and a kickback cooldown to avoid loops.
+ *   throttled content-changed handling (at most once per 500 ms, guaranteed within 1000 ms) and a
+ *   kickback cooldown to avoid loops.
  */
 class WebGuardService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var pendingScanRunnable: Runnable? = null
+    private val scanThrottle = WebGuardScanThrottle(
+        clock = SystemClock::elapsedRealtime,
+        handler = object : ScanSchedulerHandler {
+            override fun postDelayed(delayMs: Long, runnable: Runnable) {
+                mainHandler.postDelayed(runnable, delayMs)
+            }
+
+            override fun removeCallbacks(runnable: Runnable) {
+                mainHandler.removeCallbacks(runnable)
+            }
+        },
+        onScan = ::scanActiveBrowserWindow,
+    )
     private var packageChangeReceiver: BroadcastReceiver? = null
 
     @Volatile
@@ -64,21 +77,15 @@ class WebGuardService : AccessibilityService() {
         val browserPackage = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
         if (browserPackage !in monitoredPackages) return
 
-        cancelPendingScan()
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            scanActiveBrowserWindow(browserPackage)
+            scanThrottle.onWindowStateChanged(browserPackage)
         } else {
-            val runnable = Runnable {
-                pendingScanRunnable = null
-                scanActiveBrowserWindow(browserPackage)
-            }
-            pendingScanRunnable = runnable
-            mainHandler.postDelayed(runnable, CONTENT_CHANGE_DEBOUNCE_MS)
+            scanThrottle.onWindowContentChanged(browserPackage)
         }
     }
 
     override fun onInterrupt() {
-        cancelPendingScan()
+        scanThrottle.cancelPending()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -92,16 +99,11 @@ class WebGuardService : AccessibilityService() {
     }
 
     private fun teardownService() {
-        cancelPendingScan()
+        scanThrottle.cancelPending()
         unregisterPackageChangeReceiver()
         isRunning = false
         FocusSessionController.onWebGuardStateChanged(applicationContext, running = false)
         FocusSessionController.refreshGuardPermissions(applicationContext)
-    }
-
-    private fun cancelPendingScan() {
-        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingScanRunnable = null
     }
 
     private fun scanActiveBrowserWindow(browserPackage: String) {
@@ -226,7 +228,6 @@ class WebGuardService : AccessibilityService() {
 
     companion object {
         private const val TAG = "WebGuardService"
-        private const val CONTENT_CHANGE_DEBOUNCE_MS = 350L
         private const val KICKBACK_COOLDOWN_MS = 1_000L
 
         @Volatile

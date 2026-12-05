@@ -136,6 +136,11 @@ object FocusGuardEvaluator {
         "com.huawei.systemmanager",
     )
 
+    /**
+     * Package prefix used by Chromium-installed Progressive Web Apps (WebAPKs).
+     */
+    const val WEBAPK_PACKAGE_PREFIX: String = "org.chromium.webapk."
+
     private val SETTINGS_AND_RESTRICTED_PACKAGES = KNOWN_SETTINGS_PACKAGES +
         PACKAGE_INSTALLER_PACKAGES +
         OEM_RESTRICTED_SYSTEM_PACKAGES +
@@ -174,6 +179,10 @@ object FocusGuardEvaluator {
 
     fun isOemRestrictedSystemPackage(packageName: String): Boolean {
         return packageName.lowercase(Locale.US) in OEM_RESTRICTED_SYSTEM_PACKAGES
+    }
+
+    fun isInstalledWebAppPackage(packageName: String): Boolean {
+        return packageName.lowercase(Locale.US).startsWith(WEBAPK_PACKAGE_PREFIX)
     }
 
     fun isTimeLockBlockedSettingsClass(className: String?): Boolean {
@@ -248,6 +257,7 @@ object FocusGuardEvaluator {
         usedTodayMillisProvider: (String) -> Long = { 0L },
         className: String? = null,
         isTimeLockActive: Boolean = false,
+        blockInstalledWebApps: Boolean = true,
     ): BlockDecision {
         if (packageName.isNullOrBlank()) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
@@ -347,6 +357,25 @@ object FocusGuardEvaluator {
             }
         }
 
+        // 3b. Installed WebAPKs (org.chromium.webapk.*): when App blocking and "Block installed
+        // web apps" are ON and at least one rule has blockWebsite=true, deny WebAPKs outside the allowlist.
+        if (appBlockingEnabled &&
+            blockInstalledWebApps &&
+            isInstalledWebAppPackage(packageName) &&
+            packageName !in allowedExternalPackages &&
+            packageName !in ALWAYS_ALLOWED_SYSTEM_PACKAGES &&
+            packageName !in activeImePackages &&
+            !isSettingsOrRestrictedSystemPackage(packageName, resolvedSettingsPackages) &&
+            appRulesByPackage.values.any { it.blockWebsite }
+        ) {
+            return BlockDecision(
+                shouldBlock = true,
+                reason = BlockReason.APP_RULE_BLOCKED,
+                blockedPackageName = packageName,
+                ruleMode = AppRuleMode.BLOCKED,
+            )
+        }
+
         // 4. Active focus window allowlist enforcement (always active during focus windows)
         if (!isFocusActive) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
@@ -391,6 +420,7 @@ object FocusGuardEvaluator {
         usedTodayMillisProvider: (String) -> Long = { 0L },
         className: String? = null,
         isTimeLockActive: Boolean = false,
+        blockInstalledWebApps: Boolean = true,
     ): Boolean = evaluatePackageBlock(
         packageName = packageName,
         ownPackageName = ownPackageName,
@@ -405,6 +435,7 @@ object FocusGuardEvaluator {
         usedTodayMillisProvider = usedTodayMillisProvider,
         className = className,
         isTimeLockActive = isTimeLockActive,
+        blockInstalledWebApps = blockInstalledWebApps,
     ).shouldBlock
 
     /**

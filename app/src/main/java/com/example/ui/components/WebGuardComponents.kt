@@ -66,6 +66,9 @@ fun WebGuardSettingsCard(
     browserDetectionStatus: Map<String, BrowserDetectionStatus>,
     nowMillis: Long,
     onOpenAccessibilitySettings: () -> Unit,
+    blockInstalledWebApps: Boolean = true,
+    isTimeLockActive: Boolean = false,
+    onToggleBlockInstalledWebApps: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val active = isWebGuardRunning || isWebGuardEnabled
@@ -217,6 +220,56 @@ fun WebGuardSettingsCard(
                     )
                 }
             }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_block_installed_web_apps_row")
+                .neuPressed(
+                    cornerRadius = 16.dp,
+                    backgroundColor = VesperSurfaceContainerLow,
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_block_installed_web_apps_title),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VesperOnSurface,
+                    )
+                    if (isTimeLockActive && blockInstalledWebApps) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = stringResource(R.string.time_lock_locked_cd),
+                            tint = VesperPrimary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.settings_block_installed_web_apps_desc),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperOnSurfaceVariant,
+                )
+            }
+
+            VesperToggleSwitch(
+                checked = blockInstalledWebApps,
+                onCheckedChange = { onToggleBlockInstalledWebApps(!blockInstalledWebApps) },
+                modifier = Modifier.testTag("settings_block_installed_web_apps_toggle"),
+            )
         }
     }
 }

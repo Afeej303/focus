@@ -1070,6 +1070,19 @@ class VesperViewModel(
         }
     }
 
+    fun setBlockInstalledWebApps(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = repository.preferences.first().blockInstalledWebApps
+            val isLoosening = AppRulePolicyEngine.isBlockInstalledWebAppsChangeLoosening(
+                currentlyEnabled = current,
+                proposedEnabled = enabled,
+            )
+            if (checkBlockedByTimeLock(isLoosening)) return@launch
+            FocusSessionController.setBlockInstalledWebAppsCache(appContext, enabled)
+            repository.setBlockInstalledWebApps(enabled)
+        }
+    }
+
     fun saveFocusNotes(notes: String) {
         viewModelScope.launch { repository.saveFocusNotes(notes) }
     }

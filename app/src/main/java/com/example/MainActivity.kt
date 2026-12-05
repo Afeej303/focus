@@ -348,6 +348,7 @@ fun VesperFocusApp(
                     onToggleBlockNotifications = viewModel::setBlockNotifications,
                     onToggleDimLockScreen = viewModel::setDimLockScreen,
                     onToggleAutoStartSchedules = viewModel::setAutoStartSchedules,
+                    onToggleBlockInstalledWebApps = viewModel::setBlockInstalledWebApps,
                     onRequestOverlayPermission = openOverlayPermissionSettings,
                     onRequestAccessibilityGuard = openAccessibilityGuardSettings,
                     onRequestUsageAccess = openUsageAccessGuardSettings,
