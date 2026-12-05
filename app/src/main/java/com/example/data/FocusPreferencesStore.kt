@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
@@ -16,6 +17,7 @@ import com.example.prayer.PrayerName
 import com.example.prayer.PrayerSettings
 import com.example.service.FocusWindowEngine
 import com.example.service.PersistedManualWindow
+import com.example.service.SettingsProtection
 import com.example.service.TimeLockEngine
 import com.example.service.TimeLockMode
 import com.example.service.TimeLockState
@@ -92,7 +94,31 @@ class FocusPreferencesStore(private val context: Context) {
         val TIME_LOCK_ITERATIONS = intPreferencesKey("time_lock_iterations")
         val TIME_LOCK_FAILED_ATTEMPTS = intPreferencesKey("time_lock_failed_attempts")
         val TIME_LOCK_LOCKOUT_UNTIL_MILLIS = longPreferencesKey("time_lock_lockout_until_millis")
-        val TIME_LOCK_BLOCK_SETTINGS = booleanPreferencesKey("time_lock_block_settings")
+        val TIME_LOCK_SETTINGS_PROTECTION = stringPreferencesKey("time_lock_settings_protection")
+    }
+
+    companion object {
+        internal fun readTimeLockState(prefs: Preferences): TimeLockState = TimeLockState(
+            mode = TimeLockMode.fromNameOrDefault(prefs[Keys.TIME_LOCK_MODE]),
+            lockedUntilMillis = prefs[Keys.TIME_LOCK_UNTIL_MILLIS] ?: 0L,
+            passwordHashHex = prefs[Keys.TIME_LOCK_HASH_HEX].orEmpty(),
+            passwordSaltHex = prefs[Keys.TIME_LOCK_SALT_HEX].orEmpty(),
+            passwordIterations = prefs[Keys.TIME_LOCK_ITERATIONS] ?: TimeLockEngine.DEFAULT_PBKDF2_ITERATIONS,
+            failedAttempts = prefs[Keys.TIME_LOCK_FAILED_ATTEMPTS] ?: 0,
+            lockoutUntilMillis = prefs[Keys.TIME_LOCK_LOCKOUT_UNTIL_MILLIS] ?: 0L,
+            settingsProtection = SettingsProtection.fromNameOrDefault(prefs[Keys.TIME_LOCK_SETTINGS_PROTECTION]),
+        )
+
+        internal fun writeTimeLockState(prefs: MutablePreferences, state: TimeLockState) {
+            prefs[Keys.TIME_LOCK_MODE] = state.mode.name
+            prefs[Keys.TIME_LOCK_UNTIL_MILLIS] = state.lockedUntilMillis
+            prefs[Keys.TIME_LOCK_HASH_HEX] = state.passwordHashHex
+            prefs[Keys.TIME_LOCK_SALT_HEX] = state.passwordSaltHex
+            prefs[Keys.TIME_LOCK_ITERATIONS] = state.passwordIterations
+            prefs[Keys.TIME_LOCK_FAILED_ATTEMPTS] = state.failedAttempts
+            prefs[Keys.TIME_LOCK_LOCKOUT_UNTIL_MILLIS] = state.lockoutUntilMillis
+            prefs[Keys.TIME_LOCK_SETTINGS_PROTECTION] = state.settingsProtection.name
+        }
     }
 
     val preferencesFlow: Flow<FocusPreferences> = context.focusDataStore.data.map { prefs ->
@@ -114,16 +140,7 @@ class FocusPreferencesStore(private val context: Context) {
     }
 
     val timeLockFlow: Flow<TimeLockState> = context.focusDataStore.data.map { prefs ->
-        TimeLockState(
-            mode = TimeLockMode.fromNameOrDefault(prefs[Keys.TIME_LOCK_MODE]),
-            lockedUntilMillis = prefs[Keys.TIME_LOCK_UNTIL_MILLIS] ?: 0L,
-            passwordHashHex = prefs[Keys.TIME_LOCK_HASH_HEX].orEmpty(),
-            passwordSaltHex = prefs[Keys.TIME_LOCK_SALT_HEX].orEmpty(),
-            passwordIterations = prefs[Keys.TIME_LOCK_ITERATIONS] ?: TimeLockEngine.DEFAULT_PBKDF2_ITERATIONS,
-            failedAttempts = prefs[Keys.TIME_LOCK_FAILED_ATTEMPTS] ?: 0,
-            lockoutUntilMillis = prefs[Keys.TIME_LOCK_LOCKOUT_UNTIL_MILLIS] ?: 0L,
-            blockSettings = prefs[Keys.TIME_LOCK_BLOCK_SETTINGS] ?: false,
-        )
+        readTimeLockState(prefs)
     }
 
     val manualWindowFlow: Flow<PersistedManualWindow> = context.focusDataStore.data.map { prefs ->
@@ -229,14 +246,7 @@ class FocusPreferencesStore(private val context: Context) {
 
     suspend fun saveTimeLockState(state: TimeLockState) {
         context.focusDataStore.edit { prefs ->
-            prefs[Keys.TIME_LOCK_MODE] = state.mode.name
-            prefs[Keys.TIME_LOCK_UNTIL_MILLIS] = state.lockedUntilMillis
-            prefs[Keys.TIME_LOCK_HASH_HEX] = state.passwordHashHex
-            prefs[Keys.TIME_LOCK_SALT_HEX] = state.passwordSaltHex
-            prefs[Keys.TIME_LOCK_ITERATIONS] = state.passwordIterations
-            prefs[Keys.TIME_LOCK_FAILED_ATTEMPTS] = state.failedAttempts
-            prefs[Keys.TIME_LOCK_LOCKOUT_UNTIL_MILLIS] = state.lockoutUntilMillis
-            prefs[Keys.TIME_LOCK_BLOCK_SETTINGS] = state.blockSettings
+            writeTimeLockState(prefs, state)
         }
     }
 

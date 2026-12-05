@@ -19,6 +19,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.AppLog
@@ -108,7 +109,7 @@ object FocusSessionController {
     private const val KEY_BLOCK_INSTALLED_WEB_APPS = "block_installed_web_apps"
     private const val KEY_TIME_LOCK_MODE = "time_lock_mode"
     private const val KEY_TIME_LOCK_UNTIL = "time_lock_until"
-    private const val KEY_TIME_LOCK_BLOCK_SETTINGS = "time_lock_block_settings"
+    private const val KEY_TIME_LOCK_SETTINGS_PROTECTION = "time_lock_settings_protection"
     private const val KEY_WEB_GUARD_DETECTED_PREFIX = "web_guard_detected_"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -791,6 +792,7 @@ object FocusSessionController {
         timeLockStateSnapshot = state
         writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
         syncDegradedModeState(appContext)
+        WebGuardService.refreshMonitoredPackagesIfRunning()
     }
 
     /**
@@ -823,7 +825,8 @@ object FocusSessionController {
             syncEnforcementFromClock(appContext)
         }
         val effectiveNow = evaluation.clock.effectiveNowMillis
-        val isTimeLockActive = TimeLockEngine.isActive(timeLockStateSnapshot, effectiveNow)
+        val activeTimeLock = activeTimeLockStateOrResetIfExpired(appContext, effectiveNow)
+        val isTimeLockActive = TimeLockEngine.isActive(activeTimeLock, effectiveNow)
         val nowElapsed = SystemClock.elapsedRealtime()
         val pinnedTz = getPinnedTimeZone(appContext)
         val midnightMillis = AppRulePolicyEngine.localMidnightMillis(effectiveNow, pinnedTz)
@@ -866,7 +869,8 @@ object FocusSessionController {
             className = className,
             isTimeLockActive = isTimeLockActive,
             blockInstalledWebApps = blockInstalledWebAppsCache,
-            blockSettingsDuringTimeLock = timeLockStateSnapshot.blockSettings,
+            settingsProtection = activeTimeLock.settingsProtection,
+            webGuardRunning = WebGuardService.isRunning,
         )
 
         if (decision.shouldBlock) {
@@ -929,7 +933,8 @@ object FocusSessionController {
 
         val evaluation = evaluateFocusWindowNow(appContext)
         val effectiveNow = evaluation.clock.effectiveNowMillis
-        val isTimeLockActive = TimeLockEngine.isActive(timeLockStateSnapshot, effectiveNow)
+        val activeTimeLock = activeTimeLockStateOrResetIfExpired(appContext, effectiveNow)
+        val isTimeLockActive = TimeLockEngine.isActive(activeTimeLock, effectiveNow)
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val pinnedTz = getPinnedTimeZone(appContext)
@@ -985,7 +990,8 @@ object FocusSessionController {
             },
             isTimeLockActive = isTimeLockActive,
             blockInstalledWebApps = blockInstalledWebAppsCache,
-            blockSettingsDuringTimeLock = timeLockStateSnapshot.blockSettings,
+            settingsProtection = activeTimeLock.settingsProtection,
+            webGuardRunning = WebGuardService.isRunning,
         )
     }
 
@@ -993,11 +999,17 @@ object FocusSessionController {
      * Unified kickback handler for fail-closed auto-time restriction, Time Lock anti-tamper
      * protection, active focus sessions, and per-app BLOCKED / DAILY_LIMIT blocks.
      */
-    fun enforceBlockDecision(context: Context, decision: BlockDecision) {
+    fun enforceBlockDecision(
+        context: Context,
+        decision: BlockDecision,
+        launchAppToFront: Boolean = true,
+    ) {
         val appContext = context.applicationContext
         if (!decision.shouldBlock) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastEnforceElapsedMs < ENFORCE_COOLDOWN_MS) return
+        if (!launchAppToFront || decision.reason != BlockReason.TIME_LOCK_PROTECTED) {
+            if (now - lastEnforceElapsedMs < ENFORCE_COOLDOWN_MS) return
+        }
         lastEnforceElapsedMs = now
 
         when (decision.reason) {
@@ -1013,18 +1025,27 @@ object FocusSessionController {
                 val remaining = TimeLockEngine.formatDurationRemaining(
                     TimeLockEngine.remainingLockMillis(timeLockStateSnapshot, effectiveNow),
                 )
-                _timeLockKickbackNotice.value = appContext.getString(
+                val noticeText = appContext.getString(
                     R.string.time_lock_protected_kickback_notice,
                     remaining,
                 )
-                if (isFocusActiveNow(appContext)) {
-                    val hasOverlay = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
-                    _overlayPermissionGranted.value = hasOverlay
-                    if (hasOverlay && !FocusOverlayService.isRunning) {
-                        FocusOverlayService.startOrUpdate(appContext)
+                _timeLockKickbackNotice.value = noticeText
+                if (launchAppToFront) {
+                    if (isFocusActiveNow(appContext)) {
+                        val hasOverlay = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
+                        _overlayPermissionGranted.value = hasOverlay
+                        if (hasOverlay && !FocusOverlayService.isRunning) {
+                            FocusOverlayService.startOrUpdate(appContext)
+                        }
+                    }
+                    launchMainActivityToFront(appContext)
+                } else {
+                    Handler(Looper.getMainLooper()).post {
+                        runCatching {
+                            Toast.makeText(appContext, noticeText, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
-                launchMainActivityToFront(appContext)
             }
             BlockReason.FOCUS_SESSION -> {
                 _allowedAppPassThrough.value = null
@@ -1490,12 +1511,41 @@ object FocusSessionController {
         }
     }
 
+    private fun activeTimeLockStateOrResetIfExpired(
+        appContext: Context,
+        effectiveNow: Long,
+    ): TimeLockState {
+        val current = timeLockStateSnapshot
+        val next = TimeLockEngine.clearIfExpired(current, effectiveNow)
+        if (next !== current) {
+            timeLockStateSnapshot = next
+            writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
+            WebGuardService.refreshMonitoredPackagesIfRunning()
+            scope.launch(Dispatchers.IO) {
+                runCatching { repository(appContext).saveTimeLockState(next) }
+            }
+        }
+        return next
+    }
+
+    fun isTargetedSettingsLockActive(context: Context): Boolean {
+        val appContext = context.applicationContext
+        ensureMirrorLoaded(appContext)
+        val state = timeLockStateSnapshot
+        if (state.mode == TimeLockMode.OFF || state.lockedUntilMillis <= 0L) return false
+        val effectiveNow = getEffectiveNowMillis(appContext)
+        val activeState = activeTimeLockStateOrResetIfExpired(appContext, effectiveNow)
+        return TimeLockEngine.isActive(activeState, effectiveNow) &&
+            activeState.settingsProtection == SettingsProtection.TARGETED
+    }
+
     private fun isTimeLockActiveNow(appContext: Context): Boolean {
         ensureMirrorLoaded(appContext)
         val state = timeLockStateSnapshot
         if (state.mode == TimeLockMode.OFF || state.lockedUntilMillis <= 0L) return false
         val effectiveNow = getEffectiveNowMillis(appContext)
-        return TimeLockEngine.isActive(state, effectiveNow)
+        val activeState = activeTimeLockStateOrResetIfExpired(appContext, effectiveNow)
+        return TimeLockEngine.isActive(activeState, effectiveNow)
     }
 
     private fun isDegradedModeActive(appContext: Context): Boolean {
@@ -1956,6 +2006,20 @@ object FocusSessionController {
         pm?.isInteractive ?: true
     }.getOrDefault(true)
 
+    internal fun readTimeLockMirror(sp: android.content.SharedPreferences): TimeLockState = TimeLockState(
+        mode = TimeLockMode.fromNameOrDefault(sp.getString(KEY_TIME_LOCK_MODE, null)),
+        lockedUntilMillis = sp.getLong(KEY_TIME_LOCK_UNTIL, 0L),
+        settingsProtection = SettingsProtection.fromNameOrDefault(
+            sp.getString(KEY_TIME_LOCK_SETTINGS_PROTECTION, null),
+        ),
+    )
+
+    internal fun writeTimeLockMirror(editor: android.content.SharedPreferences.Editor, state: TimeLockState) {
+        editor.putString(KEY_TIME_LOCK_MODE, state.mode.name)
+        editor.putLong(KEY_TIME_LOCK_UNTIL, state.lockedUntilMillis)
+        editor.putString(KEY_TIME_LOCK_SETTINGS_PROTECTION, state.settingsProtection.name)
+    }
+
     private fun ensureMirrorLoaded(appContext: Context) {
         if (mirrorLoaded) return
         synchronized(stateLock) {
@@ -1972,11 +2036,7 @@ object FocusSessionController {
             pinnedTimeZoneIdSnapshot = pinnedTz
             appBlockingEnabledCache = sp.getBoolean(KEY_APP_BLOCKING_ENABLED, true)
             blockInstalledWebAppsCache = sp.getBoolean(KEY_BLOCK_INSTALLED_WEB_APPS, true)
-            timeLockStateSnapshot = TimeLockState(
-                mode = TimeLockMode.fromNameOrDefault(sp.getString(KEY_TIME_LOCK_MODE, null)),
-                lockedUntilMillis = sp.getLong(KEY_TIME_LOCK_UNTIL, 0L),
-                blockSettings = sp.getBoolean(KEY_TIME_LOCK_BLOCK_SETTINGS, false),
-            )
+            timeLockStateSnapshot = readTimeLockMirror(sp)
             preferencesSnapshot = preferencesSnapshot.copy(
                 autoStartSchedules = sp.getBoolean(KEY_AUTO_START_SCHEDULES, true),
                 appBlockingEnabled = appBlockingEnabledCache,
@@ -2032,9 +2092,7 @@ object FocusSessionController {
             putBoolean(KEY_AUTO_START_SCHEDULES, preferencesSnapshot.autoStartSchedules)
             putBoolean(KEY_APP_BLOCKING_ENABLED, appBlockingEnabledCache)
             putBoolean(KEY_BLOCK_INSTALLED_WEB_APPS, blockInstalledWebAppsCache)
-            putString(KEY_TIME_LOCK_MODE, timeLockStateSnapshot.mode.name)
-            putLong(KEY_TIME_LOCK_UNTIL, timeLockStateSnapshot.lockedUntilMillis)
-            putBoolean(KEY_TIME_LOCK_BLOCK_SETTINGS, timeLockStateSnapshot.blockSettings)
+            writeTimeLockMirror(this, timeLockStateSnapshot)
             if (activeWindow != null) {
                 putString(KEY_LAST_ACTIVE_TITLE, activeWindow.title)
                 putLong(KEY_LAST_ACTIVE_START, activeWindow.startTimeMillis)
@@ -2123,6 +2181,7 @@ object FocusSessionController {
 
         prewarmDailyUsageCacheAsync(appContext)
         syncDegradedModeState(appContext)
+        WebGuardService.refreshMonitoredPackagesIfRunning()
     }
 
     private fun ensureObserversStarted(appContext: Context) {
@@ -2175,6 +2234,7 @@ object FocusSessionController {
                 timeLockStateSnapshot = timeLock
                 writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
                 syncDegradedModeState(appContext)
+                WebGuardService.refreshMonitoredPackagesIfRunning()
             }
         }
         scope.launch(Dispatchers.IO) {

@@ -23,6 +23,11 @@ import com.example.data.FocusScheduleEntity
 import com.example.data.VesperFocusDatabase
 import com.example.prayer.PrayerSettings
 import com.example.service.FocusScheduleScheduler
+import com.example.service.FocusSessionController
+import com.example.service.SettingsProtection
+import com.example.service.TimeLockEngine
+import com.example.service.TimeLockState
+import com.example.ui.components.TimeLockCard
 import com.example.ui.components.TimeLockSetupDialog
 import com.example.ui.screens.FocusSessionOverlayScreen
 import com.example.ui.screens.SchedulesAndTimersScreen
@@ -296,44 +301,111 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun timeLockSetupDialog_blockSettingsCheckboxDefaultsOffAndCanBeCheckedManually() {
+    fun timeLockSetupDialog_settingsProtectionDefaultsTargetedShowsWarningForNoneAndOffersFullWhenWebGuardOff() {
         var activatedDays: Int? = null
-        var activatedBlockSettings: Boolean? = null
+        var activatedProtection: SettingsProtection? = null
 
         composeRule.setContent {
             VesperFocusTheme {
                 TimeLockSetupDialog(
                     onDismiss = {},
-                    onActivatePassword = { days, _, blockSettings ->
+                    onActivatePassword = { days, _, protection ->
                         activatedDays = days
-                        activatedBlockSettings = blockSettings
+                        activatedProtection = protection
                     },
-                    onActivateNoEarlyUnlock = { days, blockSettings ->
+                    onActivateNoEarlyUnlock = { days, protection ->
                         activatedDays = days
-                        activatedBlockSettings = blockSettings
+                        activatedProtection = protection
                     },
                     isTimeLockActive = false,
                     isAutoTimeEnabled = true,
                     isAccessibilityServiceRunning = true,
+                    isWebGuardServiceRunning = false,
                 )
             }
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("time_lock_setup_block_settings_row").assertIsDisplayed()
-        composeRule.onNodeWithTag("time_lock_setup_block_settings_checkbox").assertIsOff()
+        composeRule.onNodeWithTag("time_lock_setup_settings_targeted").assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_settings_full").assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_settings_none").assertIsDisplayed()
+        // TARGETED is default, and WebGuardService is off -> prerequisite notice + switch-to-FULL offer displayed
+        composeRule.onNodeWithTag("time_lock_setup_prereq_notice").assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_switch_to_full").assertIsDisplayed()
 
-        // Manually checking enables blocking Android Settings and reveals the Quick Settings notice
-        composeRule.onNodeWithTag("time_lock_setup_block_settings_checkbox").performClick()
+        // Selecting NONE shows the required warning and enables activation
+        composeRule.onNodeWithTag("time_lock_setup_settings_none").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("time_lock_setup_block_settings_checkbox").assertIsOn()
-        composeRule.onNodeWithText("Quick Settings", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_settings_none_warning").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Accessibility, App info and Device admin stay reachable, so the lock and guard can be switched off by hand",
+        ).assertIsDisplayed()
 
         composeRule.onNodeWithTag("time_lock_mode_no_early").performClick()
         composeRule.onNodeWithTag("time_lock_confirm_activate").performClick()
         composeRule.waitForIdle()
         assertEquals(7, activatedDays)
-        assertEquals(true, activatedBlockSettings)
+        assertEquals(SettingsProtection.NONE, activatedProtection)
+    }
+
+    @Test
+    fun timeLockCard_displaysChosenSettingsProtectionStatusReadOnly() {
+        val now = 1_760_000_000_000L
+        val lockedTargeted = TimeLockEngine.createNoEarlyUnlockLock(
+            durationDays = 7,
+            effectiveNowMillis = now,
+            settingsProtection = SettingsProtection.TARGETED,
+        )
+
+        composeRule.setContent {
+            VesperFocusTheme {
+                TimeLockCard(
+                    timeLockState = lockedTargeted,
+                    effectiveNowMillis = now + 1_000L,
+                    onEnableClick = {},
+                    onExtendClick = {},
+                    onUnlockClick = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("time_lock_card_settings_lock_status").assertIsDisplayed()
+        composeRule.onNodeWithText("Vesper's own Settings pages", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_settings_targeted").assertDoesNotExist()
+    }
+
+    @Test
+    fun timeLockState_settingsProtectionRoundTripsDataStoreAndSharedPrefsMirror() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = FocusPreferencesStore(context)
+        val t0 = 1_760_000_000_000L
+
+        val mirrorSp = context.getSharedPreferences("vesper_focus_mirror_test", Context.MODE_PRIVATE)
+        listOf(SettingsProtection.TARGETED, SettingsProtection.FULL, SettingsProtection.NONE).forEach { mode ->
+            val state = TimeLockEngine.createNoEarlyUnlockLock(
+                durationDays = 7,
+                effectiveNowMillis = t0,
+                settingsProtection = mode,
+            )
+            store.saveTimeLockState(state)
+            assertEquals(mode, store.timeLockFlow.first().settingsProtection)
+
+            mirrorSp.edit().apply {
+                FocusSessionController.writeTimeLockMirror(this, state)
+                apply()
+            }
+            assertEquals(mode, FocusSessionController.readTimeLockMirror(mirrorSp).settingsProtection)
+        }
+
+        val cleared = TimeLockState()
+        store.saveTimeLockState(cleared)
+        assertEquals(SettingsProtection.NONE, store.timeLockFlow.first().settingsProtection)
+        mirrorSp.edit().apply {
+            FocusSessionController.writeTimeLockMirror(this, cleared)
+            apply()
+        }
+        assertEquals(SettingsProtection.NONE, FocusSessionController.readTimeLockMirror(mirrorSp).settingsProtection)
     }
 
     @Test

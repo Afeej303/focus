@@ -193,7 +193,9 @@
     <string name="time_lock_inactive_subtitle">Optional commitment lock (1–90 days) to prevent loosening rules</string>
     <string name="time_lock_active_subtitle">Active · %1$s left · %2$s</string>
     <string name="time_lock_active_policy_note">Tightening applies immediately. Loosening rules, schedules, or app blocking is locked.</string>
-    <string name="time_lock_active_policy_note_settings_blocked">Tightening applies immediately. Loosening rules, schedules, app blocking, and Android Settings are locked.</string>
+    <string name="time_lock_card_settings_targeted">Settings protection: Vesper\'s own Settings pages</string>
+    <string name="time_lock_card_settings_full">Settings protection: All of Settings blocked</string>
+    <string name="time_lock_card_settings_none">Settings protection: None (Settings stays accessible)</string>
     <string name="time_lock_enable_cta">Enable</string>
     <string name="time_lock_extend_cta">Extend lock</string>
     <string name="time_lock_early_unlock_cta">Early unlock</string>
@@ -227,6 +229,8 @@
     <string name="time_lock_prereq_both_missing">Turn on Automatic date &amp; time and start Accessibility Guard in Android Settings before creating a Time Lock.</string>
     <string name="time_lock_prereq_auto_time_off">Turn on Automatic date &amp; time in Android Settings before creating a Time Lock.</string>
     <string name="time_lock_prereq_accessibility_off">Start Accessibility Guard in Android Accessibility Settings before creating a Time Lock.</string>
+    <string name="time_lock_prereq_web_guard_off">Start Website guard in Android Accessibility Settings to block only Vesper\'s own Settings pages, or choose Block all of Settings.</string>
+    <string name="time_lock_prereq_switch_to_full_cta">Use Block all of Settings</string>
 
     <!-- App Rule Block Screen (no extend or snooze) -->
     <string name="app_block_blocked_badge">App blocked</string>
@@ -307,8 +311,11 @@
     <string name="settings_uninstall_protection_locked_notice">Uninstall protection cannot be disabled while Time Lock is active (%1$s remaining).</string>
     <string name="settings_uninstall_protection_disable_dialog_title">Disable uninstall protection</string>
     <string name="settings_uninstall_protection_disable_dialog_body">Time Lock is active (%1$s remaining). Enter your Time Lock password to disable uninstall protection.</string>
-    <string name="time_lock_setup_block_settings_title">Block Android Settings while locked</string>
-    <string name="time_lock_setup_block_settings_off_desc">Off by default. Android Settings stays accessible while locked; only uninstall and tamper-protection pages remain blocked.</string>
+    <string name="time_lock_setup_settings_section_label">Settings protection</string>
+    <string name="time_lock_setup_settings_targeted">Block only Vesper\'s own Settings pages (recommended)</string>
+    <string name="time_lock_setup_settings_full">Block all of Settings</string>
+    <string name="time_lock_setup_settings_none">Don\'t block Settings</string>
+    <string name="time_lock_setup_settings_none_warning">Accessibility, App info and Device admin stay reachable, so the lock and guard can be switched off by hand</string>
     <string name="time_lock_setup_settings_notice_title">Settings unavailable while locked</string>
     <string name="time_lock_setup_settings_notice_body">Android Settings will be unavailable until the Time Lock expires (or is unlocked). Quick Settings still works for Wi-Fi, Bluetooth, brightness, and volume.</string>
     <string name="time_lock_protected_kickback_notice">Protected by Time Lock (%1$s remaining). Settings and uninstall actions are locked.</string>
@@ -330,11 +337,11 @@
 
     <!-- Website Guard (Opt-in Browser Address Bar Service) -->
     <string name="web_guard_service_label">Vesper Website Guard</string>
-    <string name="web_guard_service_desc">Reads only the browser address bar to block listed websites and sites of blocked apps. Nothing is stored or sent off your device.</string>
+    <string name="web_guard_service_desc">Reads the browser address bar to block listed websites and sites of blocked apps, and reads Android Settings screens only while a Time Lock is active to protect Vesper Focus\'s own settings pages. Nothing is stored or sent off your device.</string>
     <string name="settings_web_guard_title">Website guard</string>
     <string name="settings_web_guard_status_on">Active</string>
     <string name="settings_web_guard_status_off">Off</string>
-    <string name="settings_web_guard_disclosure">Optional. Reads only the browser address bar to block listed websites and sites of blocked apps. No URLs, browsing history, or page content are stored or sent off your device.</string>
+    <string name="settings_web_guard_disclosure">Optional. Reads the browser address bar to block listed websites and sites of blocked apps, and reads Android Settings screens only while a Time Lock is active to protect Vesper Focus\'s own settings pages. No URLs, browsing history, or screen text are stored or sent off your device.</string>
     <string name="settings_web_guard_open_accessibility_cta">Open Accessibility settings</string>
     <string name="settings_web_guard_restricted_note">Android 13+ sideloaded installs: if the toggle is grayed out, open App info → ⋮ → Allow restricted settings first.</string>
     <string name="settings_web_guard_browsers_header">Browser detection</string>

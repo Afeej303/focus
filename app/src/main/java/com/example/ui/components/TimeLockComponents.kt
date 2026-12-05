@@ -23,8 +23,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -47,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.service.SettingsProtection
 import com.example.service.TimeLockEngine
 import com.example.service.TimeLockMode
 import com.example.service.TimeLockPrerequisiteFailure
@@ -212,14 +211,39 @@ fun TimeLockCard(
         }
 
         if (isActive) {
+            val isSettingsProtected = timeLockState.settingsProtection != SettingsProtection.NONE
+            val settingsProtectionTextRes = when (timeLockState.settingsProtection) {
+                SettingsProtection.TARGETED -> R.string.time_lock_card_settings_targeted
+                SettingsProtection.FULL -> R.string.time_lock_card_settings_full
+                SettingsProtection.NONE -> R.string.time_lock_card_settings_none
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("time_lock_card_settings_lock_status")
+                    .neuPressed(
+                        cornerRadius = 14.dp,
+                        backgroundColor = VesperSurfaceContainerLow,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (isSettingsProtected) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                    contentDescription = null,
+                    tint = if (isSettingsProtected) VesperPrimary else VesperError,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = stringResource(settingsProtectionTextRes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isSettingsProtected) VesperOnSurface else VesperError,
+                )
+            }
+
             Text(
-                text = stringResource(
-                    if (timeLockState.blockSettings) {
-                        R.string.time_lock_active_policy_note_settings_blocked
-                    } else {
-                        R.string.time_lock_active_policy_note
-                    },
-                ),
+                text = stringResource(R.string.time_lock_active_policy_note),
                 style = MaterialTheme.typography.labelSmall,
                 color = VesperOnSurfaceVariant,
             )
@@ -282,29 +306,34 @@ fun TimeLockCard(
 @Composable
 fun TimeLockSetupDialog(
     onDismiss: () -> Unit,
-    onActivatePassword: (durationDays: Int, password: String, blockSettings: Boolean) -> Unit,
-    onActivateNoEarlyUnlock: (durationDays: Int, blockSettings: Boolean) -> Unit,
+    onActivatePassword: (durationDays: Int, password: String, settingsProtection: SettingsProtection) -> Unit,
+    onActivateNoEarlyUnlock: (durationDays: Int, settingsProtection: SettingsProtection) -> Unit,
     isTimeLockActive: Boolean = false,
     isAutoTimeEnabled: Boolean = true,
     isAccessibilityServiceRunning: Boolean = true,
+    isWebGuardServiceRunning: Boolean = true,
+    onOpenAccessibilitySettings: () -> Unit = {},
 ) {
     if (isTimeLockActive) return
     var selectedDays by remember { mutableIntStateOf(7) }
     var selectedMode by remember { mutableStateOf(TimeLockMode.PASSWORD) }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var blockSettings by remember { mutableStateOf(false) }
+    var settingsProtection by remember { mutableStateOf(SettingsProtection.TARGETED) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val prereqFailure = TimeLockEngine.checkActivationPrerequisites(
         autoTimeEnabled = isAutoTimeEnabled,
         accessibilityRunning = isAccessibilityServiceRunning,
+        settingsProtection = settingsProtection,
+        webGuardRunning = isWebGuardServiceRunning,
     )
     val canStartLock = prereqFailure == null
     val prereqMessage = when (prereqFailure) {
         TimeLockPrerequisiteFailure.BOTH_MISSING -> stringResource(R.string.time_lock_prereq_both_missing)
         TimeLockPrerequisiteFailure.AUTO_TIME_OFF -> stringResource(R.string.time_lock_prereq_auto_time_off)
         TimeLockPrerequisiteFailure.ACCESSIBILITY_NOT_RUNNING -> stringResource(R.string.time_lock_prereq_accessibility_off)
+        TimeLockPrerequisiteFailure.WEB_GUARD_NOT_RUNNING -> stringResource(R.string.time_lock_prereq_web_guard_off)
         null -> null
     }
 
@@ -508,66 +537,106 @@ fun TimeLockSetupDialog(
                 }
             }
 
-            Row(
+            // Settings protection 3-option selector (TARGETED default, FULL, NONE)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("time_lock_setup_block_settings_row")
-                    .minimumInteractiveComponentSize()
-                    .neuPressed(16.dp, VesperSurfaceContainerLow)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { blockSettings = !blockSettings }
-                    .padding(start = 6.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .testTag("time_lock_setup_settings_protection_group"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Checkbox(
-                    checked = blockSettings,
-                    onCheckedChange = { blockSettings = it },
-                    modifier = Modifier.testTag("time_lock_setup_block_settings_checkbox"),
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = VesperPrimary,
-                        uncheckedColor = VesperOnSurfaceVariant,
-                        checkmarkColor = VesperOnPrimary,
-                    ),
+                Text(
+                    text = stringResource(R.string.time_lock_setup_settings_section_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = VesperOnSurfaceVariant,
                 )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(top = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.time_lock_setup_block_settings_title),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = VesperOnSurface,
-                    )
-                    Text(
-                        text = stringResource(
-                            if (blockSettings) {
-                                R.string.time_lock_setup_settings_notice_body
-                            } else {
-                                R.string.time_lock_setup_block_settings_off_desc
-                            },
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VesperOnSurfaceVariant,
-                    )
-                }
+
+                SettingsProtectionOptionRow(
+                    label = stringResource(R.string.time_lock_setup_settings_targeted),
+                    selected = settingsProtection == SettingsProtection.TARGETED,
+                    onClick = { settingsProtection = SettingsProtection.TARGETED },
+                    testTag = "time_lock_setup_settings_targeted",
+                )
+
+                SettingsProtectionOptionRow(
+                    label = stringResource(R.string.time_lock_setup_settings_full),
+                    selected = settingsProtection == SettingsProtection.FULL,
+                    onClick = { settingsProtection = SettingsProtection.FULL },
+                    testTag = "time_lock_setup_settings_full",
+                    supportingText = if (settingsProtection == SettingsProtection.FULL) {
+                        stringResource(R.string.time_lock_setup_settings_notice_body)
+                    } else {
+                        null
+                    },
+                )
+
+                SettingsProtectionOptionRow(
+                    label = stringResource(R.string.time_lock_setup_settings_none),
+                    selected = settingsProtection == SettingsProtection.NONE,
+                    onClick = { settingsProtection = SettingsProtection.NONE },
+                    testTag = "time_lock_setup_settings_none",
+                    supportingText = if (settingsProtection == SettingsProtection.NONE) {
+                        stringResource(R.string.time_lock_setup_settings_none_warning)
+                    } else {
+                        null
+                    },
+                    isSupportingWarning = true,
+                    supportingTestTag = "time_lock_setup_settings_none_warning",
+                )
             }
 
             if (prereqMessage != null) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("time_lock_setup_prereq_notice")
                         .neuPressed(16.dp, VesperSurfaceContainerLow)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
                         text = prereqMessage,
                         style = MaterialTheme.typography.labelSmall,
                         color = VesperError,
                     )
+                    if (prereqFailure == TimeLockPrerequisiteFailure.WEB_GUARD_NOT_RUNNING) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .testTag("time_lock_setup_switch_to_full")
+                                    .minimumInteractiveComponentSize()
+                                    .neuRaised(999.dp, VesperPrimary, NeuDepth.RaisedSmall)
+                                    .clip(CircleShape)
+                                    .clickable { settingsProtection = SettingsProtection.FULL }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.time_lock_prereq_switch_to_full_cta),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VesperOnPrimary,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .testTag("time_lock_setup_open_web_guard_settings")
+                                    .minimumInteractiveComponentSize()
+                                    .neuRaised(999.dp, VesperSurfaceContainer, NeuDepth.RaisedSmall)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onOpenAccessibilitySettings)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_web_guard_open_accessibility_cta),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VesperOnSurface,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -623,12 +692,12 @@ fun TimeLockSetupDialog(
                                         validationError = mismatchError
                                     }
                                     else -> {
-                                        onActivatePassword(selectedDays, password, blockSettings)
+                                        onActivatePassword(selectedDays, password, settingsProtection)
                                         onDismiss()
                                     }
                                 }
                             } else {
-                                onActivateNoEarlyUnlock(selectedDays, blockSettings)
+                                onActivateNoEarlyUnlock(selectedDays, settingsProtection)
                                 onDismiss()
                             }
                         }
@@ -1063,5 +1132,70 @@ private fun SmallRoundStepper(
             tint = VesperOnSurface,
             modifier = Modifier.size(18.dp),
         )
+    }
+}
+
+@Composable
+private fun SettingsProtectionOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    supportingText: String? = null,
+    isSupportingWarning: Boolean = false,
+    supportingTestTag: String? = null,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+            .minimumInteractiveComponentSize()
+            .then(
+                if (selected) {
+                    Modifier.neuPressed(16.dp, VesperSurfaceContainerLow)
+                } else {
+                    Modifier.neuRaised(16.dp, VesperSurfaceContainer, NeuDepth.RaisedSmall)
+                },
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .then(
+                        if (selected) {
+                            Modifier.neuRaised(9.dp, VesperPrimary, NeuDepth.RaisedSmall)
+                        } else {
+                            Modifier.neuPressed(9.dp, VesperSurfaceContainerLow)
+                        },
+                    ),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) VesperOnSurface else VesperOnSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (supportingText != null) {
+            Text(
+                text = supportingText,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isSupportingWarning) VesperError else VesperOnSurfaceVariant,
+                modifier = if (supportingTestTag != null) {
+                    Modifier.testTag(supportingTestTag)
+                } else {
+                    Modifier
+                },
+            )
+        }
     }
 }

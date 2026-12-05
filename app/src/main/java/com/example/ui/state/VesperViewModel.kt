@@ -368,13 +368,14 @@ class VesperViewModel(
             TimeLockPrerequisiteFailure.BOTH_MISSING -> R.string.time_lock_prereq_both_missing
             TimeLockPrerequisiteFailure.AUTO_TIME_OFF -> R.string.time_lock_prereq_auto_time_off
             TimeLockPrerequisiteFailure.ACCESSIBILITY_NOT_RUNNING -> R.string.time_lock_prereq_accessibility_off
+            TimeLockPrerequisiteFailure.WEB_GUARD_NOT_RUNNING -> R.string.time_lock_prereq_web_guard_off
         }
         _timeLockNotice.value = appContext.getString(messageRes)
     }
 
     fun activateNoEarlyUnlockTimeLock(
         durationDays: Int,
-        blockSettings: Boolean = false,
+        settingsProtection: com.example.service.SettingsProtection = com.example.service.SettingsProtection.TARGETED,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
@@ -382,6 +383,7 @@ class VesperViewModel(
             val current = repository.timeLockState.first()
             val autoTimeEnabled = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
             val accessibilityRunning = FocusGuardAccessibilityService.isRunning
+            val webGuardRunning = com.example.service.WebGuardService.isRunning
             when (
                 val result = TimeLockEngine.evaluateNoEarlyUnlockActivation(
                     current = current,
@@ -389,7 +391,8 @@ class VesperViewModel(
                     effectiveNowMillis = effectiveNow,
                     autoTimeEnabled = autoTimeEnabled,
                     accessibilityRunning = accessibilityRunning,
-                    blockSettings = blockSettings,
+                    settingsProtection = settingsProtection,
+                    webGuardRunning = webGuardRunning,
                 )
             ) {
                 is TimeLockActivationResult.AlreadyActive -> {
@@ -412,7 +415,7 @@ class VesperViewModel(
     fun activatePasswordTimeLock(
         durationDays: Int,
         password: String,
-        blockSettings: Boolean = false,
+        settingsProtection: com.example.service.SettingsProtection = com.example.service.SettingsProtection.TARGETED,
     ) {
         viewModelScope.launch {
             val effectiveNow = withContext(Dispatchers.IO) {
@@ -428,9 +431,12 @@ class VesperViewModel(
                 FocusGuardEvaluator.isAutoTimeEnabled(appContext)
             }
             val accessibilityRunning = FocusGuardAccessibilityService.isRunning
+            val webGuardRunning = com.example.service.WebGuardService.isRunning
             val prereqFailure = TimeLockEngine.checkActivationPrerequisites(
                 autoTimeEnabled = autoTimeEnabled,
                 accessibilityRunning = accessibilityRunning,
+                settingsProtection = settingsProtection,
+                webGuardRunning = webGuardRunning,
             )
             if (prereqFailure != null) {
                 withContext(Dispatchers.IO) {
@@ -448,7 +454,8 @@ class VesperViewModel(
                     effectiveNowMillis = effectiveNow,
                     autoTimeEnabled = autoTimeEnabled,
                     accessibilityRunning = accessibilityRunning,
-                    blockSettings = blockSettings,
+                    settingsProtection = settingsProtection,
+                    webGuardRunning = webGuardRunning,
                 )
             }
             when (result) {

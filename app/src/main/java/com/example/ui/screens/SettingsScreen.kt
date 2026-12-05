@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.service.SettingsProtection
 import com.example.service.TimeLockMode
 import com.example.ui.components.DisableUninstallProtectionDialog
 import com.example.ui.components.NeuDepth
@@ -78,8 +79,8 @@ fun SettingsScreen(
     onRequestDisableDeviceAdmin: () -> Unit = {},
     onAttemptDisableDeviceAdminWithPassword: (String) -> Unit = {},
     onClearAdminDisableFeedback: () -> Unit = {},
-    onActivatePasswordTimeLock: (Int, String, Boolean) -> Unit = { _, _, _ -> },
-    onActivateNoEarlyUnlockTimeLock: (Int, Boolean) -> Unit = { _, _ -> },
+    onActivatePasswordTimeLock: (Int, String, SettingsProtection) -> Unit = { _, _, _ -> },
+    onActivateNoEarlyUnlockTimeLock: (Int, SettingsProtection) -> Unit = { _, _ -> },
     onExtendTimeLock: (Int) -> Unit = {},
     onAttemptEarlyUnlock: (String) -> Unit = {},
     onDismissTimeLockNotice: () -> Unit = {},
@@ -455,6 +456,8 @@ fun SettingsScreen(
             isTimeLockActive = uiState.isTimeLockActive,
             isAutoTimeEnabled = uiState.hasAutoTimeEnabled,
             isAccessibilityServiceRunning = uiState.isAccessibilityServiceRunning,
+            isWebGuardServiceRunning = uiState.isWebGuardRunning,
+            onOpenAccessibilitySettings = onRequestAccessibilityGuard,
         )
     }
 

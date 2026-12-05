@@ -7,6 +7,9 @@ import com.example.service.AppRulePolicyEngine
 import com.example.service.BlockReason
 import com.example.service.FocusGuardEvaluator
 import com.example.service.ScanSchedulerHandler
+import com.example.service.SettingsBlockAction
+import com.example.service.SettingsBlockEscalator
+import com.example.service.SettingsScanOutcome
 import com.example.service.TimeLockEngine
 import com.example.service.WebBlockSource
 import com.example.service.WebGuardEngine
@@ -23,6 +26,7 @@ class WebGuardUnitTest {
     private class FakeWebNode(
         override val viewIdResourceName: String? = null,
         override val text: CharSequence? = null,
+        override val contentDescription: CharSequence? = null,
         override val isEditable: Boolean = false,
         override val isPassword: Boolean = false,
         private val children: List<FakeWebNode> = emptyList(),
@@ -831,6 +835,198 @@ class WebGuardUnitTest {
                 effectiveNowMillis = t0 + 1_000L,
             ),
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Targeted Settings Protection Scan, Escalation & Package Monitoring Tests
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun scanSettingsWindow_matchesProtectedLabelsCaseInsensitivelyInTextAndContentDescription() {
+        val protectedLabels = listOf(
+            "Vesper Focus",
+            "Vesper Focus Guard",
+            "Vesper Website Guard",
+            "Vesper Focus Uninstall Protection",
+            "com.aistudio.vesperfocus.vqtrmn",
+        )
+
+        // Match via text (mixed case)
+        val appInfoRoot = FakeWebNode(
+            children = listOf(
+                FakeWebNode(text = "App info"),
+                FakeWebNode(text = "VESPER FOCUS"),
+                FakeWebNode(text = "Force stop"),
+            ),
+        )
+        assertEquals(
+            SettingsScanOutcome.PROTECTED_LABEL_MATCHED,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(appInfoRoot, protectedLabels),
+        )
+
+        // Match via contentDescription (case-insensitive substring)
+        val accessibilityToggleRoot = FakeWebNode(
+            children = listOf(
+                FakeWebNode(text = "Installed apps"),
+                FakeWebNode(
+                    text = "On",
+                    contentDescription = "Switch for vesper website guard service",
+                ),
+            ),
+        )
+        assertEquals(
+            SettingsScanOutcome.PROTECTED_LABEL_MATCHED,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(accessibilityToggleRoot, protectedLabels),
+        )
+
+        // Match via package name
+        val pkgNameRoot = FakeWebNode(
+            children = listOf(
+                FakeWebNode(text = "Package: COM.AISTUDIO.VESPERFOCUS.VQTRMN"),
+            ),
+        )
+        assertEquals(
+            SettingsScanOutcome.PROTECTED_LABEL_MATCHED,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(pkgNameRoot, protectedLabels),
+        )
+
+        // Match via Device Admin label
+        val deviceAdminRoot = FakeWebNode(
+            children = listOf(
+                FakeWebNode(text = "Device admin app"),
+                FakeWebNode(text = "vesper focus uninstall protection"),
+            ),
+        )
+        assertEquals(
+            SettingsScanOutcome.PROTECTED_LABEL_MATCHED,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(deviceAdminRoot, protectedLabels),
+        )
+
+        // Non-matching general Settings page (Wi-Fi / Bluetooth / Display) -> ALLOWED
+        val wifiChild = FakeWebNode(text = "Home Wi-Fi 5G", contentDescription = "Connected network")
+        val generalSettingsRoot = FakeWebNode(
+            children = listOf(
+                FakeWebNode(text = "Network & internet"),
+                FakeWebNode(text = "Wi-Fi"),
+                wifiChild,
+                FakeWebNode(text = "Display & brightness"),
+            ),
+        )
+        assertEquals(
+            SettingsScanOutcome.ALLOWED,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(generalSettingsRoot, protectedLabels),
+        )
+        assertTrue("Owned child nodes must be released after Settings scan", wifiChild.releaseCount > 0)
+    }
+
+    @Test
+    fun scanSettingsWindow_nullOrThrowingWindowReturnsUnreadableFailClosed() {
+        val protectedLabels = listOf("Vesper Focus")
+
+        // Null root -> UNREADABLE
+        assertEquals(
+            SettingsScanOutcome.UNREADABLE,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(null, protectedLabels),
+        )
+
+        // Throwing node during traversal -> UNREADABLE
+        val throwingNode = object : WebNode {
+            override val viewIdResourceName: String? = null
+            override val text: CharSequence?
+                get() = throw IllegalStateException("Window detached")
+            override val isEditable: Boolean = false
+            override val isPassword: Boolean = false
+            override val childCount: Int = 0
+            override fun getChild(index: Int): WebNode? = null
+        }
+        assertEquals(
+            SettingsScanOutcome.UNREADABLE,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(throwingNode, protectedLabels),
+        )
+    }
+
+    @Test
+    fun scanSettingsWindow_respectsDepth24AndNodeCap600() {
+        val protectedLabels = listOf("Vesper Focus")
+
+        // Depth 24 is within limit -> matched
+        var atDepth24 = FakeWebNode(text = "Vesper Focus")
+        repeat(24) {
+            atDepth24 = FakeWebNode(children = listOf(atDepth24))
+        }
+        assertEquals(
+            SettingsScanOutcome.PROTECTED_LABEL_MATCHED,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(atDepth24, protectedLabels),
+        )
+
+        // Depth 25 exceeds SETTINGS_SCAN_MAX_DEPTH (24) -> not visited -> ALLOWED
+        var atDepth25 = FakeWebNode(text = "Vesper Focus")
+        repeat(25) {
+            atDepth25 = FakeWebNode(children = listOf(atDepth25))
+        }
+        assertEquals(
+            SettingsScanOutcome.ALLOWED,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(atDepth25, protectedLabels),
+        )
+
+        // Target placed after 600 sibling nodes exceeds SETTINGS_SCAN_MAX_NODES (600) -> ALLOWED
+        val wideChildren = List(605) { FakeWebNode(text = "Setting row $it") } +
+            FakeWebNode(text = "Vesper Focus")
+        val wideRoot = FakeWebNode(children = wideChildren)
+        assertEquals(
+            SettingsScanOutcome.ALLOWED,
+            WebGuardEngine.scanSettingsWindowForProtectedLabels(wideRoot, protectedLabels),
+        )
+    }
+
+    @Test
+    fun settingsBlockEscalator_performsBackThenHomeIfStillMatchedWithinTwoSeconds() {
+        val escalator = SettingsBlockEscalator(
+            escalationWindowMs = 2_000L,
+            backSettleDelayMs = 300L,
+            homeCooldownMs = 1_000L,
+        )
+
+        // First match at t=1000 -> BACK
+        assertEquals(SettingsBlockAction.BACK, escalator.onMatch(1_000L))
+        // Immediately during BACK transition (t=1100) -> WAIT
+        assertEquals(SettingsBlockAction.WAIT, escalator.onMatch(1_100L))
+        // Still matched at t=1450 (within 2000ms) -> HOME
+        assertEquals(SettingsBlockAction.HOME, escalator.onMatch(1_450L))
+        // Duplicate right after HOME (t=1600) -> WAIT
+        assertEquals(SettingsBlockAction.WAIT, escalator.onMatch(1_600L))
+
+        // After a clean Settings screen (onAllowed) and cooldown, next match starts with BACK again
+        escalator.onAllowed()
+        assertEquals(SettingsBlockAction.BACK, escalator.onMatch(3_000L))
+        // If > 2000ms elapses before another match, it does BACK again rather than HOME
+        assertEquals(SettingsBlockAction.BACK, escalator.onMatch(5_500L))
+    }
+
+    @Test
+    fun computeMonitoredPackages_addsSettingsOnlyWhenTargetedTimeLockIsActive() {
+        val browsers = setOf("com.android.chrome", "org.mozilla.firefox")
+        val settings = setOf("com.android.settings", "com.samsung.android.settings", "com.miui.settings")
+
+        // TARGETED Time Lock active -> union of browsers and Settings packages
+        val withSettings = WebGuardEngine.computeMonitoredPackages(
+            browserPackages = browsers,
+            settingsPackages = settings,
+            includeSettings = true,
+        )
+        assertTrue(withSettings.containsAll(browsers))
+        assertTrue(withSettings.containsAll(settings))
+
+        // Lock inactive, FULL, or NONE -> Settings packages removed, browsers preserved
+        val withoutSettings = WebGuardEngine.computeMonitoredPackages(
+            browserPackages = browsers,
+            settingsPackages = settings,
+            includeSettings = false,
+        )
+        assertEquals(browsers, withoutSettings)
+        assertFalse(withoutSettings.contains("com.android.settings"))
+        assertFalse(withoutSettings.contains("com.samsung.android.settings"))
+        assertFalse(withoutSettings.contains("com.miui.settings"))
     }
 }
 

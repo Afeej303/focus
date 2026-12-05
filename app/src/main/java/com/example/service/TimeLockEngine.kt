@@ -18,6 +18,17 @@ enum class TimeLockMode {
     }
 }
 
+enum class SettingsProtection {
+    TARGETED,
+    FULL,
+    NONE;
+
+    companion object {
+        fun fromNameOrDefault(raw: String?): SettingsProtection =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
 /**
  * Persisted opt-in Time Lock configuration and password lockout state.
  * All timestamps ([lockedUntilMillis], [lockoutUntilMillis]) are evaluated against
@@ -31,7 +42,7 @@ data class TimeLockState(
     val passwordIterations: Int = TimeLockEngine.DEFAULT_PBKDF2_ITERATIONS,
     val failedAttempts: Int = 0,
     val lockoutUntilMillis: Long = 0L,
-    val blockSettings: Boolean = false,
+    val settingsProtection: SettingsProtection = SettingsProtection.NONE,
 )
 
 sealed class EarlyUnlockResult {
@@ -71,6 +82,7 @@ enum class TimeLockPrerequisiteFailure {
     AUTO_TIME_OFF,
     ACCESSIBILITY_NOT_RUNNING,
     BOTH_MISSING,
+    WEB_GUARD_NOT_RUNNING,
 }
 
 sealed class TimeLockActivationResult {
@@ -107,6 +119,16 @@ object TimeLockEngine {
 
     fun isActive(state: TimeLockState, effectiveNowMillis: Long): Boolean {
         return state.mode != TimeLockMode.OFF && state.lockedUntilMillis > effectiveNowMillis
+    }
+
+    /**
+     * Resets an expired Time Lock back to an unlocked default [TimeLockState]
+     * (clearing [TimeLockState.settingsProtection] and credentials) once
+     * [effectiveNowMillis] reaches or passes [TimeLockState.lockedUntilMillis].
+     */
+    fun clearIfExpired(state: TimeLockState, effectiveNowMillis: Long): TimeLockState {
+        if (state.mode == TimeLockMode.OFF) return state
+        return if (isActive(state, effectiveNowMillis)) state else TimeLockState()
     }
 
     fun remainingLockMillis(state: TimeLockState, effectiveNowMillis: Long): Long {
@@ -209,21 +231,27 @@ object TimeLockEngine {
 
     /**
      * Validates prerequisites required to create a new Time Lock:
-     * both `Settings.Global.AUTO_TIME` and the running Accessibility Guard service must be active.
+     * `Settings.Global.AUTO_TIME` and the running Accessibility Guard service must always be active,
+     * and [SettingsProtection.TARGETED] additionally requires the running [WebGuardService].
      */
     fun checkActivationPrerequisites(
         autoTimeEnabled: Boolean,
         accessibilityRunning: Boolean,
+        settingsProtection: SettingsProtection = SettingsProtection.TARGETED,
+        webGuardRunning: Boolean = true,
     ): TimeLockPrerequisiteFailure? = when {
         !autoTimeEnabled && !accessibilityRunning -> TimeLockPrerequisiteFailure.BOTH_MISSING
         !autoTimeEnabled -> TimeLockPrerequisiteFailure.AUTO_TIME_OFF
         !accessibilityRunning -> TimeLockPrerequisiteFailure.ACCESSIBILITY_NOT_RUNNING
+        settingsProtection == SettingsProtection.TARGETED && !webGuardRunning ->
+            TimeLockPrerequisiteFailure.WEB_GUARD_NOT_RUNNING
         else -> null
     }
 
     /**
      * Evaluates activating a new No-Early-Unlock Time Lock, refusing if a lock is already active
-     * or if AUTO_TIME / Accessibility Guard service prerequisites are not met.
+     * or if required prerequisites (AUTO_TIME, Accessibility Guard, and Website Guard when
+     * [settingsProtection] is [SettingsProtection.TARGETED]) are not met.
      */
     fun evaluateNoEarlyUnlockActivation(
         current: TimeLockState,
@@ -231,7 +259,8 @@ object TimeLockEngine {
         effectiveNowMillis: Long,
         autoTimeEnabled: Boolean,
         accessibilityRunning: Boolean,
-        blockSettings: Boolean = false,
+        settingsProtection: SettingsProtection = SettingsProtection.TARGETED,
+        webGuardRunning: Boolean = true,
     ): TimeLockActivationResult {
         if (isActive(current, effectiveNowMillis)) {
             return TimeLockActivationResult.AlreadyActive(
@@ -241,6 +270,8 @@ object TimeLockEngine {
         val prereqFailure = checkActivationPrerequisites(
             autoTimeEnabled = autoTimeEnabled,
             accessibilityRunning = accessibilityRunning,
+            settingsProtection = settingsProtection,
+            webGuardRunning = webGuardRunning,
         )
         if (prereqFailure != null) {
             return TimeLockActivationResult.PrerequisitesNotMet(prereqFailure)
@@ -249,14 +280,15 @@ object TimeLockEngine {
             state = createNoEarlyUnlockLock(
                 durationDays = durationDays,
                 effectiveNowMillis = effectiveNowMillis,
-                blockSettings = blockSettings,
+                settingsProtection = settingsProtection,
             ),
         )
     }
 
     /**
      * Evaluates activating a new Password Time Lock, refusing if a lock is already active
-     * or if AUTO_TIME / Accessibility Guard service prerequisites are not met.
+     * or if required prerequisites (AUTO_TIME, Accessibility Guard, and Website Guard when
+     * [settingsProtection] is [SettingsProtection.TARGETED]) are not met.
      */
     fun evaluatePasswordActivation(
         current: TimeLockState,
@@ -266,7 +298,8 @@ object TimeLockEngine {
         autoTimeEnabled: Boolean,
         accessibilityRunning: Boolean,
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
-        blockSettings: Boolean = false,
+        settingsProtection: SettingsProtection = SettingsProtection.TARGETED,
+        webGuardRunning: Boolean = true,
     ): TimeLockActivationResult {
         if (isActive(current, effectiveNowMillis)) {
             return TimeLockActivationResult.AlreadyActive(
@@ -276,6 +309,8 @@ object TimeLockEngine {
         val prereqFailure = checkActivationPrerequisites(
             autoTimeEnabled = autoTimeEnabled,
             accessibilityRunning = accessibilityRunning,
+            settingsProtection = settingsProtection,
+            webGuardRunning = webGuardRunning,
         )
         if (prereqFailure != null) {
             return TimeLockActivationResult.PrerequisitesNotMet(prereqFailure)
@@ -286,7 +321,7 @@ object TimeLockEngine {
                 password = password,
                 effectiveNowMillis = effectiveNowMillis,
                 iterations = iterations,
-                blockSettings = blockSettings,
+                settingsProtection = settingsProtection,
             ),
         )
     }
@@ -301,7 +336,8 @@ object TimeLockEngine {
         effectiveNowMillis: Long,
         autoTimeEnabled: Boolean = true,
         accessibilityRunning: Boolean = true,
-        blockSettings: Boolean = false,
+        settingsProtection: SettingsProtection = SettingsProtection.TARGETED,
+        webGuardRunning: Boolean = true,
     ): TimeLockState? {
         return when (
             val result = evaluateNoEarlyUnlockActivation(
@@ -310,7 +346,8 @@ object TimeLockEngine {
                 effectiveNowMillis = effectiveNowMillis,
                 autoTimeEnabled = autoTimeEnabled,
                 accessibilityRunning = accessibilityRunning,
-                blockSettings = blockSettings,
+                settingsProtection = settingsProtection,
+                webGuardRunning = webGuardRunning,
             )
         ) {
             is TimeLockActivationResult.Activated -> result.state
@@ -330,7 +367,8 @@ object TimeLockEngine {
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
         autoTimeEnabled: Boolean = true,
         accessibilityRunning: Boolean = true,
-        blockSettings: Boolean = false,
+        settingsProtection: SettingsProtection = SettingsProtection.TARGETED,
+        webGuardRunning: Boolean = true,
     ): TimeLockState? {
         return when (
             val result = evaluatePasswordActivation(
@@ -341,7 +379,8 @@ object TimeLockEngine {
                 autoTimeEnabled = autoTimeEnabled,
                 accessibilityRunning = accessibilityRunning,
                 iterations = iterations,
-                blockSettings = blockSettings,
+                settingsProtection = settingsProtection,
+                webGuardRunning = webGuardRunning,
             )
         ) {
             is TimeLockActivationResult.Activated -> result.state
@@ -352,13 +391,13 @@ object TimeLockEngine {
     fun createNoEarlyUnlockLock(
         durationDays: Int,
         effectiveNowMillis: Long,
-        blockSettings: Boolean = false,
+        settingsProtection: SettingsProtection = SettingsProtection.TARGETED,
     ): TimeLockState {
         val cleanDays = durationDays.coerceIn(MIN_DURATION_DAYS, MAX_DURATION_DAYS)
         return TimeLockState(
             mode = TimeLockMode.NO_EARLY_UNLOCK,
             lockedUntilMillis = effectiveNowMillis + cleanDays * DAY_MILLIS,
-            blockSettings = blockSettings,
+            settingsProtection = settingsProtection,
         )
     }
 
@@ -367,7 +406,7 @@ object TimeLockEngine {
         password: String,
         effectiveNowMillis: Long,
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
-        blockSettings: Boolean = false,
+        settingsProtection: SettingsProtection = SettingsProtection.TARGETED,
     ): TimeLockState {
         require(password.length >= MIN_PASSWORD_LENGTH) {
             "Password must be at least $MIN_PASSWORD_LENGTH characters."
@@ -383,7 +422,7 @@ object TimeLockEngine {
             passwordIterations = iterations,
             failedAttempts = 0,
             lockoutUntilMillis = 0L,
-            blockSettings = blockSettings,
+            settingsProtection = settingsProtection,
         )
     }
 

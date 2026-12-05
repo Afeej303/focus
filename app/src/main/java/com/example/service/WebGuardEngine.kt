@@ -12,11 +12,67 @@ import java.util.Locale
 interface WebNode {
     val viewIdResourceName: String?
     val text: CharSequence?
+    val contentDescription: CharSequence?
+        get() = null
     val isEditable: Boolean
     val isPassword: Boolean
     val childCount: Int
     fun getChild(index: Int): WebNode?
     fun release() {}
+}
+
+enum class SettingsScanOutcome {
+    ALLOWED,
+    PROTECTED_LABEL_MATCHED,
+    UNREADABLE,
+}
+
+enum class SettingsBlockAction {
+    BACK,
+    HOME,
+    WAIT,
+}
+
+/**
+ * Escalates a targeted Settings match from `GLOBAL_ACTION_BACK` to `GLOBAL_ACTION_HOME`
+ * if a match is still detected within [escalationWindowMs] (default 2000 ms), after a brief
+ * [backSettleDelayMs] grace window so outgoing transition events do not immediately trigger HOME.
+ */
+class SettingsBlockEscalator(
+    private val escalationWindowMs: Long = 2_000L,
+    private val backSettleDelayMs: Long = 300L,
+    private val homeCooldownMs: Long = 1_000L,
+) {
+    private var lastBackElapsedMs: Long = -1L
+    private var lastHomeElapsedMs: Long = -1L
+
+    fun onMatch(nowElapsedMs: Long): SettingsBlockAction {
+        if (lastHomeElapsedMs >= 0L && (nowElapsedMs - lastHomeElapsedMs) in 0L until homeCooldownMs) {
+            return SettingsBlockAction.WAIT
+        }
+        if (lastBackElapsedMs >= 0L) {
+            val elapsedSinceBack = nowElapsedMs - lastBackElapsedMs
+            if (elapsedSinceBack in 0L until backSettleDelayMs) {
+                return SettingsBlockAction.WAIT
+            }
+            if (elapsedSinceBack in backSettleDelayMs..escalationWindowMs) {
+                lastBackElapsedMs = -1L
+                lastHomeElapsedMs = nowElapsedMs
+                return SettingsBlockAction.HOME
+            }
+        }
+        lastBackElapsedMs = nowElapsedMs
+        return SettingsBlockAction.BACK
+    }
+
+    fun onAllowed() {
+        lastBackElapsedMs = -1L
+    }
+
+    fun reset() {
+        lastBackElapsedMs = -1L
+        lastHomeElapsedMs = -1L
+    }
 }
 
 data class AddressBarExtractionResult(
@@ -58,6 +114,8 @@ object WebGuardEngine {
 
     const val MAX_TREE_DEPTH: Int = 24
     const val MAX_TRAVERSED_NODES: Int = 800
+    const val SETTINGS_SCAN_MAX_DEPTH: Int = 24
+    const val SETTINGS_SCAN_MAX_NODES: Int = 600
 
     val KNOWN_BROWSER_PACKAGES: Set<String> = linkedSetOf(
         "com.android.chrome",
@@ -377,6 +435,103 @@ object WebGuardEngine {
             AddressBarExtractionResult(addressBarFound = true, host = fallbackEditableHost)
         } else {
             AddressBarExtractionResult(addressBarFound = false, host = null)
+        }
+    }
+
+    /**
+     * Computes the `AccessibilityServiceInfo.packageNames` set for [WebGuardService]:
+     * adds [settingsPackages] while a targeted Time Lock is active, and removes them otherwise.
+     */
+    fun computeMonitoredPackages(
+        browserPackages: Set<String>,
+        settingsPackages: Set<String>,
+        includeSettings: Boolean,
+    ): Set<String> {
+        if (!includeSettings) return browserPackages.toSet()
+        return linkedSetOf<String>().apply {
+            addAll(browserPackages)
+            addAll(settingsPackages)
+        }
+    }
+
+    /**
+     * Scans a Settings window node tree for any node whose `text` or `contentDescription`
+     * contains any entry of [protectedLabels] (case-insensitively), bounded by [maxDepth] (24)
+     * and [maxNodes] (600).
+     *
+     * - Returns [SettingsScanOutcome.UNREADABLE] if [root] is `null` or reading the tree throws
+     *   (fail-closed).
+     * - Never stores, logs, or returns any text from the screen.
+     */
+    fun scanSettingsWindowForProtectedLabels(
+        root: WebNode?,
+        protectedLabels: Collection<String>,
+        maxDepth: Int = SETTINGS_SCAN_MAX_DEPTH,
+        maxNodes: Int = SETTINGS_SCAN_MAX_NODES,
+    ): SettingsScanOutcome {
+        if (root == null) return SettingsScanOutcome.UNREADABLE
+        val cleanLabels = protectedLabels
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        var visited = 0
+
+        data class QueueItem(val node: WebNode, val depth: Int, val ownedByTraversal: Boolean)
+
+        val queue = ArrayDeque<QueueItem>()
+        queue.add(QueueItem(root, depth = 0, ownedByTraversal = false))
+
+        return try {
+            while (queue.isNotEmpty() && visited < maxNodes) {
+                val item = queue.removeFirst()
+                val node = item.node
+                visited++
+
+                try {
+                    if (node.isPassword) {
+                        continue
+                    }
+
+                    if (cleanLabels.isNotEmpty()) {
+                        val nodeText = node.text?.toString()
+                        if (!nodeText.isNullOrEmpty() &&
+                            cleanLabels.any { label -> nodeText.contains(label, ignoreCase = true) }
+                        ) {
+                            return SettingsScanOutcome.PROTECTED_LABEL_MATCHED
+                        }
+
+                        val nodeDesc = node.contentDescription?.toString()
+                        if (!nodeDesc.isNullOrEmpty() &&
+                            cleanLabels.any { label -> nodeDesc.contains(label, ignoreCase = true) }
+                        ) {
+                            return SettingsScanOutcome.PROTECTED_LABEL_MATCHED
+                        }
+                    }
+
+                    if (item.depth < maxDepth && visited + queue.size < maxNodes) {
+                        val count = node.childCount.coerceAtLeast(0)
+                        for (i in 0 until count) {
+                            if (visited + queue.size >= maxNodes) break
+                            val child = node.getChild(i) ?: continue
+                            queue.addLast(QueueItem(child, depth = item.depth + 1, ownedByTraversal = true))
+                        }
+                    }
+                } finally {
+                    if (item.ownedByTraversal) {
+                        runCatching { node.release() }
+                    }
+                }
+            }
+            SettingsScanOutcome.ALLOWED
+        } catch (_: Throwable) {
+            SettingsScanOutcome.UNREADABLE
+        } finally {
+            while (queue.isNotEmpty()) {
+                val remaining = queue.removeFirst()
+                if (remaining.ownedByTraversal) {
+                    runCatching { remaining.node.release() }
+                }
+            }
         }
     }
 

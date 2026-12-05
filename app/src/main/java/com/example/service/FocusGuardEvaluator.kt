@@ -99,6 +99,24 @@ object FocusGuardEvaluator {
         "com.samsung.android.settings",
     )
 
+    val OEM_SETTINGS_LIKE_PACKAGES: Set<String> = setOf(
+        "com.miui.settings",
+        "com.coloros.settings",
+        "com.oplus.settings",
+        "com.oneplus.settings",
+        "com.vivo.settings",
+        "com.huawei.settings",
+        "com.hihonor.settings",
+        "com.oppo.settings",
+        "com.realme.settings",
+        "com.asus.settings",
+        "com.motorola.settings",
+        "com.sonyericsson.settings",
+        "com.lge.settings",
+        "com.nothing.settings",
+        "com.transsion.settings",
+    )
+
     /**
      * Android package-installer packages blocked (including uninstall confirmation dialogs)
      * whenever a Time Lock is active.
@@ -229,9 +247,12 @@ object FocusGuardEvaluator {
      *
      * 1. **Time Lock anti-tamper protection (when [isTimeLockActive] is `true`)**:
      *    - Always blocks [PACKAGE_INSTALLER_PACKAGES] (including uninstall dialogs).
-     *    - Blocks the entire Settings package ([isSettingsPackageForBlocking]) only when
-     *      [blockSettingsDuringTimeLock] is manually enabled (off by default), even outside
-     *      focus windows and even if [autoTimeEnabled] is `false`.
+     *    - Blocks the entire Settings package ([isSettingsPackageForBlocking]) when
+     *      [settingsProtection] is [SettingsProtection.FULL], OR when [settingsProtection] is
+     *      [SettingsProtection.TARGETED] and [webGuardRunning] is `false` (fail-closed),
+     *      even outside focus windows and before the [autoTimeEnabled] fail-closed branch.
+     *      When [settingsProtection] is [SettingsProtection.NONE], or [SettingsProtection.TARGETED]
+     *      with [webGuardRunning] `true`, does not block Settings at the package level.
      *    - Always blocks [OEM_RESTRICTED_SYSTEM_PACKAGES] (Samsung Device Care, iQOO/Vivo,
      *      Huawei, MIUI, ColorOS/Oplus security managers).
      *    - Always blocks [TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS] sensitive tamper classes
@@ -259,7 +280,8 @@ object FocusGuardEvaluator {
         className: String? = null,
         isTimeLockActive: Boolean = false,
         blockInstalledWebApps: Boolean = true,
-        blockSettingsDuringTimeLock: Boolean = false,
+        settingsProtection: SettingsProtection = SettingsProtection.NONE,
+        webGuardRunning: Boolean = false,
     ): BlockDecision {
         if (packageName.isNullOrBlank()) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
@@ -272,7 +294,8 @@ object FocusGuardEvaluator {
 
         // 1. While a Time Lock is active, always block package installers, OEM restricted
         // system packages, and sensitive class-name tokens; block the entire Settings package
-        // only when manually enabled via [blockSettingsDuringTimeLock].
+        // when FULL, or fail-closed when TARGETED and WebGuardService is not running
+        // (always checked before the auto-time branch).
         if (isTimeLockActive) {
             if (isPackageInstallerPackage(packageName)) {
                 return BlockDecision(
@@ -281,7 +304,9 @@ object FocusGuardEvaluator {
                     blockedPackageName = packageName,
                 )
             }
-            if (blockSettingsDuringTimeLock && isSettingsBlocking) {
+            val blockWholeSettingsPackage = settingsProtection == SettingsProtection.FULL ||
+                (settingsProtection == SettingsProtection.TARGETED && !webGuardRunning)
+            if (blockWholeSettingsPackage && isSettingsBlocking) {
                 return BlockDecision(
                     shouldBlock = true,
                     reason = BlockReason.TIME_LOCK_PROTECTED,
@@ -423,7 +448,8 @@ object FocusGuardEvaluator {
         className: String? = null,
         isTimeLockActive: Boolean = false,
         blockInstalledWebApps: Boolean = true,
-        blockSettingsDuringTimeLock: Boolean = false,
+        settingsProtection: SettingsProtection = SettingsProtection.NONE,
+        webGuardRunning: Boolean = false,
     ): Boolean = evaluatePackageBlock(
         packageName = packageName,
         ownPackageName = ownPackageName,
@@ -439,7 +465,8 @@ object FocusGuardEvaluator {
         className = className,
         isTimeLockActive = isTimeLockActive,
         blockInstalledWebApps = blockInstalledWebApps,
-        blockSettingsDuringTimeLock = blockSettingsDuringTimeLock,
+        settingsProtection = settingsProtection,
+        webGuardRunning = webGuardRunning,
     ).shouldBlock
 
     /**
@@ -478,6 +505,70 @@ object FocusGuardEvaluator {
             }
         }
         return resolved
+    }
+
+    /**
+     * Resolves all Settings packages to monitor during targeted Settings protection:
+     * known Settings packages, known OEM Settings-like packages, resolved handlers for
+     * Settings / Date Settings / Accessibility Settings intents, and any visible launcher
+     * package matching [isSettingsPackageForBlocking].
+     */
+    @Suppress("DEPRECATION")
+    fun resolveAllSettingsPackages(context: Context): Set<String> {
+        val packages = linkedSetOf<String>()
+        packages.addAll(KNOWN_SETTINGS_PACKAGES)
+        packages.addAll(OEM_SETTINGS_LIKE_PACKAGES)
+        packages.addAll(resolveDateSettingsPackages(context))
+
+        val pm = context.packageManager
+        val ownPackage = context.packageName
+        val settingsIntents = listOf(
+            Intent(Settings.ACTION_SETTINGS),
+            Intent(Settings.ACTION_DATE_SETTINGS),
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+        )
+        val flags = PackageManager.MATCH_ALL
+        settingsIntents.forEach { intent ->
+            val resolved = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+                } else {
+                    pm.queryIntentActivities(intent, flags)
+                }
+            }.getOrDefault(emptyList())
+            resolved.forEach { info ->
+                val activityInfo = info.activityInfo ?: return@forEach
+                val pkg = activityInfo.packageName ?: return@forEach
+                if (pkg.isNotBlank() &&
+                    pkg != ownPackage &&
+                    pkg != "android" &&
+                    !isChooserActivity(activityInfo)
+                ) {
+                    packages.add(pkg)
+                }
+            }
+        }
+
+        // Also inspect launcher activities for any OEM *.settings package
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val launcherResolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+        }.getOrDefault(emptyList())
+        launcherResolved.forEach { info ->
+            val pkg = info.activityInfo?.packageName ?: return@forEach
+            if (pkg.isNotBlank() &&
+                pkg != ownPackage &&
+                pkg != "android" &&
+                isSettingsPackageForBlocking(pkg, packages)
+            ) {
+                packages.add(pkg)
+            }
+        }
+        return packages
     }
 
     /**

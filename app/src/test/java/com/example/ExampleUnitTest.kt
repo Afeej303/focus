@@ -1,9 +1,12 @@
 package com.example
 
+import android.content.SharedPreferences
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import com.example.data.AllowedAppRuleEntity
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
 import com.example.data.FocusPreferences
+import com.example.data.FocusPreferencesStore
 import com.example.data.FocusScheduleEntity
 import com.example.prayer.AdhanPrayerCalculator
 import com.example.prayer.PrayerAsrMadhab
@@ -16,12 +19,14 @@ import com.example.service.BlockReason
 import com.example.service.EarlyUnlockResult
 import com.example.service.FocusGuardEvaluator
 import com.example.service.FocusScheduleScheduler
+import com.example.service.FocusSessionController
 import com.example.service.FocusWindowEngine
 import com.example.service.FocusWindowSource
 import com.example.service.ForegroundUsageCache
 import com.example.service.PersistedManualWindow
 import com.example.service.PrayerConfigMutation
 import com.example.service.RemoveAdminDecision
+import com.example.service.SettingsProtection
 import com.example.service.TimeLockActivationResult
 import com.example.service.TimeLockEngine
 import com.example.service.TimeLockMode
@@ -2039,21 +2044,21 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun timeLockGuard_allowsGeneralSettingsByDefaultAndDeniesWholeSettingsWhenOptedIn() {
+    fun timeLockGuard_settingsProtectionModesFullTargetedAndNone() {
         val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
         val resolvedOemSettings = setOf("com.oem.settingshub")
-
-        // By default (blockSettingsDuringTimeLock = false), general Settings pages stay accessible
-        // while Time Lock is active (outside focus windows).
-        listOf(
+        val generalSettingsCases = listOf(
             "com.android.settings" to "com.android.settings.Settings",
             "com.android.settings" to "com.android.settings.wifi.WifiSettings",
             "com.android.settings" to null,
             "com.samsung.android.settings" to "com.samsung.android.settings.homepage.SettingsHomepageActivity",
             "com.oem.settingshub" to "com.oem.settingshub.MainActivity",
             "com.vendor.custom.settings" to "com.vendor.custom.settings.MainActivity",
-        ).forEach { (pkg, cls) ->
-            val defaultDecision = FocusGuardEvaluator.evaluatePackageBlock(
+        )
+
+        // 1. NONE allows general Settings packages outside focus windows
+        generalSettingsCases.forEach { (pkg, cls) ->
+            val noneDecision = FocusGuardEvaluator.evaluatePackageBlock(
                 packageName = pkg,
                 ownPackageName = ownPkg,
                 allowedExternalPackages = emptySet(),
@@ -2064,51 +2069,92 @@ class ExampleUnitTest {
                 resolvedSettingsPackages = resolvedOemSettings,
                 className = cls,
                 isTimeLockActive = true,
+                settingsProtection = SettingsProtection.NONE,
+                webGuardRunning = false,
             )
             assertFalse(
-                "Expected Settings package $pkg ($cls) to remain allowed by default while Time Lock is active",
-                defaultDecision.shouldBlock,
+                "Expected Settings package $pkg ($cls) to be allowed when settingsProtection=NONE",
+                noneDecision.shouldBlock,
             )
         }
 
-        // Sensitive tamper-protection pages (DeviceAdmin, Accessibility, InstalledAppDetails)
-        // remain blocked even when whole-package Settings blocking is off.
+        // 2. TARGETED with WebGuardService running does NOT block Settings at package level
+        generalSettingsCases.forEach { (pkg, cls) ->
+            val targetedRunningDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = true,
+                resolvedSettingsPackages = resolvedOemSettings,
+                className = cls,
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.TARGETED,
+                webGuardRunning = true,
+            )
+            assertFalse(
+                "Expected Settings package $pkg ($cls) to pass package level in TARGETED when WebGuardService is running",
+                targetedRunningDecision.shouldBlock,
+            )
+        }
+
+        // 3. TARGETED with WebGuardService NOT running fails closed and blocks whole Settings package
+        generalSettingsCases.forEach { (pkg, cls) ->
+            val targetedStoppedDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = true,
+                resolvedSettingsPackages = resolvedOemSettings,
+                className = cls,
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.TARGETED,
+                webGuardRunning = false,
+            )
+            assertTrue(
+                "Expected TARGETED without WebGuardService to fail closed and block $pkg ($cls)",
+                targetedStoppedDecision.shouldBlock,
+            )
+            assertEquals(BlockReason.TIME_LOCK_PROTECTED, targetedStoppedDecision.reason)
+        }
+
+        // 4. Class-name token layer always blocks sensitive pages in NONE and TARGETED (even with WebGuard running)
         listOf(
             "com.android.settings" to "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
             "com.android.settings" to "com.android.settings.accessibility.AccessibilitySettings",
             "com.android.settings" to "com.android.settings.applications.InstalledAppDetailsTop",
             "com.oem.custommanager" to "com.oem.custommanager.DeviceAdminSettingsActivity",
         ).forEach { (pkg, cls) ->
-            val tamperDecision = FocusGuardEvaluator.evaluatePackageBlock(
-                packageName = pkg,
-                ownPackageName = ownPkg,
-                allowedExternalPackages = emptySet(),
-                activeImePackages = emptySet(),
-                isFocusActive = false,
-                appBlockingEnabled = true,
-                autoTimeEnabled = true,
-                resolvedSettingsPackages = resolvedOemSettings,
-                className = cls,
-                isTimeLockActive = true,
-                blockSettingsDuringTimeLock = false,
-            )
-            assertTrue(
-                "Expected tamper-sensitive screen $pkg ($cls) to stay blocked while locked",
-                tamperDecision.shouldBlock,
-            )
-            assertEquals(BlockReason.TIME_LOCK_PROTECTED, tamperDecision.reason)
+            listOf(SettingsProtection.NONE, SettingsProtection.TARGETED, SettingsProtection.FULL).forEach { mode ->
+                val tamperDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                    packageName = pkg,
+                    ownPackageName = ownPkg,
+                    allowedExternalPackages = emptySet(),
+                    activeImePackages = emptySet(),
+                    isFocusActive = false,
+                    appBlockingEnabled = true,
+                    autoTimeEnabled = true,
+                    resolvedSettingsPackages = resolvedOemSettings,
+                    className = cls,
+                    isTimeLockActive = true,
+                    settingsProtection = mode,
+                    webGuardRunning = true,
+                )
+                assertTrue(
+                    "Expected tamper-sensitive screen $pkg ($cls) to stay blocked while locked (mode=$mode)",
+                    tamperDecision.shouldBlock,
+                )
+                assertEquals(BlockReason.TIME_LOCK_PROTECTED, tamperDecision.reason)
+            }
         }
 
-        // When manually opted in (blockSettingsDuringTimeLock = true), every Settings window
-        // is denied while Time Lock is active, even outside focus windows.
-        listOf(
-            "com.android.settings" to "com.android.settings.Settings",
-            "com.android.settings" to "com.android.settings.wifi.WifiSettings",
-            "com.android.settings" to null,
-            "com.samsung.android.settings" to "com.samsung.android.settings.homepage.SettingsHomepageActivity",
-            "com.oem.settingshub" to "com.oem.settingshub.MainActivity",
-            "com.vendor.custom.settings" to "com.vendor.custom.settings.MainActivity",
-        ).forEach { (pkg, cls) ->
+        // 5. FULL blocks the entire Settings package outside focus windows regardless of WebGuardService
+        generalSettingsCases.forEach { (pkg, cls) ->
             val decision = FocusGuardEvaluator.evaluatePackageBlock(
                 packageName = pkg,
                 ownPackageName = ownPkg,
@@ -2120,16 +2166,17 @@ class ExampleUnitTest {
                 resolvedSettingsPackages = resolvedOemSettings,
                 className = cls,
                 isTimeLockActive = true,
-                blockSettingsDuringTimeLock = true,
+                settingsProtection = SettingsProtection.FULL,
+                webGuardRunning = true,
             )
             assertTrue(
-                "Expected Settings package $pkg ($cls) to be denied when blockSettingsDuringTimeLock is enabled",
+                "Expected Settings package $pkg ($cls) to be denied when settingsProtection=FULL",
                 decision.shouldBlock,
             )
             assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
         }
 
-        // Quick Settings (SystemUI) remains allowed even when Settings blocking is enabled
+        // 6. Quick Settings (SystemUI) remains allowed even when settingsProtection is FULL
         val quickSettingsDecision = FocusGuardEvaluator.evaluatePackageBlock(
             packageName = "com.android.systemui",
             ownPackageName = ownPkg,
@@ -2140,34 +2187,19 @@ class ExampleUnitTest {
             autoTimeEnabled = true,
             className = "com.android.systemui.qs.QSPanel",
             isTimeLockActive = true,
-            blockSettingsDuringTimeLock = true,
+            settingsProtection = SettingsProtection.FULL,
+            webGuardRunning = false,
         )
         assertFalse("Quick Settings (SystemUI) must still work while locked", quickSettingsDecision.shouldBlock)
-
-        // TimeLockEngine defaults blockSettings to false and preserves true when explicitly opted in
-        val t0 = 1_760_000_000_000L
-        val defaultNoEarly = TimeLockEngine.createNoEarlyUnlockLock(durationDays = 7, effectiveNowMillis = t0)
-        assertFalse("Time Lock must not block Settings by default", defaultNoEarly.blockSettings)
-        val optInNoEarly = TimeLockEngine.createNoEarlyUnlockLock(
-            durationDays = 7,
-            effectiveNowMillis = t0,
-            blockSettings = true,
-        )
-        assertTrue("Time Lock must store blockSettings = true when opted in", optInNoEarly.blockSettings)
-        val optInPassword = TimeLockEngine.createPasswordLock(
-            durationDays = 7,
-            password = "secret",
-            effectiveNowMillis = t0,
-            iterations = 1_000,
-            blockSettings = true,
-        )
-        assertTrue(optInPassword.blockSettings)
     }
 
     @Test
-    fun timeLockGuard_deniesOemRestrictedSystemPackagesWhileLocked() {
+    fun timeLockGuard_deniesInstallersAndOemPackagesInAllSettingsProtectionModes() {
         val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
-        val oemPackages = listOf(
+        val protectedPackages = listOf(
+            "com.google.android.packageinstaller",
+            "com.android.packageinstaller",
+            "com.samsung.android.packageinstaller",
             "com.samsung.android.lool",
             "com.iqoo.secure",
             "com.vivo.permissionmanager",
@@ -2177,27 +2209,33 @@ class ExampleUnitTest {
             "com.oplus.safecenter",
         )
 
-        oemPackages.forEach { pkg ->
+        protectedPackages.forEach { pkg ->
             assertTrue(
                 "Expected $pkg to be recognized as restricted system package",
                 FocusGuardEvaluator.isSettingsOrRestrictedSystemPackage(pkg),
             )
-            val lockedDecision = FocusGuardEvaluator.evaluatePackageBlock(
-                packageName = pkg,
-                ownPackageName = ownPkg,
-                allowedExternalPackages = emptySet(),
-                activeImePackages = emptySet(),
-                isFocusActive = false,
-                appBlockingEnabled = false,
-                autoTimeEnabled = true,
-                className = "$pkg.MainActivity",
-                isTimeLockActive = true,
-            )
-            assertTrue(
-                "Expected OEM package $pkg to be denied while Time Lock is active",
-                lockedDecision.shouldBlock,
-            )
-            assertEquals(BlockReason.TIME_LOCK_PROTECTED, lockedDecision.reason)
+            SettingsProtection.entries.forEach { protection ->
+                listOf(true, false).forEach { webGuardRunning ->
+                    val lockedDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                        packageName = pkg,
+                        ownPackageName = ownPkg,
+                        allowedExternalPackages = emptySet(),
+                        activeImePackages = emptySet(),
+                        isFocusActive = false,
+                        appBlockingEnabled = false,
+                        autoTimeEnabled = true,
+                        className = "$pkg.MainActivity",
+                        isTimeLockActive = true,
+                        settingsProtection = protection,
+                        webGuardRunning = webGuardRunning,
+                    )
+                    assertTrue(
+                        "Expected $pkg to be denied while Time Lock is active (mode=$protection, webGuard=$webGuardRunning)",
+                        lockedDecision.shouldBlock,
+                    )
+                    assertEquals(BlockReason.TIME_LOCK_PROTECTED, lockedDecision.reason)
+                }
+            }
 
             val unlockedDecision = FocusGuardEvaluator.evaluatePackageBlock(
                 packageName = pkg,
@@ -2209,11 +2247,87 @@ class ExampleUnitTest {
                 autoTimeEnabled = true,
                 className = "$pkg.MainActivity",
                 isTimeLockActive = false,
+                settingsProtection = SettingsProtection.FULL,
+                webGuardRunning = false,
             )
             assertFalse(
-                "Expected OEM package $pkg to be allowed when no Time Lock is active",
+                "Expected $pkg to be allowed when no Time Lock is active",
                 unlockedDecision.shouldBlock,
             )
+        }
+    }
+
+    @Test
+    fun settingsProtection_unchangedByExtendLockClearedOnUnlockAndExpiryAndRoundTripsPersistence() {
+        val t0 = 1_760_000_000_000L
+
+        // 1. extendLock must not alter settingsProtection for TARGETED, FULL, or NONE
+        val targetedLock = TimeLockEngine.createPasswordLock(
+            durationDays = 7,
+            password = "secret",
+            effectiveNowMillis = t0,
+            iterations = 1_000,
+            settingsProtection = SettingsProtection.TARGETED,
+        )
+        assertEquals(SettingsProtection.TARGETED, targetedLock.settingsProtection)
+        val extendedTargeted = TimeLockEngine.extendLock(targetedLock, additionalDays = 5, effectiveNowMillis = t0 + 1_000L)
+        assertEquals(SettingsProtection.TARGETED, extendedTargeted.settingsProtection)
+
+        val fullLock = TimeLockEngine.createNoEarlyUnlockLock(
+            durationDays = 7,
+            effectiveNowMillis = t0,
+            settingsProtection = SettingsProtection.FULL,
+        )
+        assertEquals(SettingsProtection.FULL, fullLock.settingsProtection)
+        val extendedFull = TimeLockEngine.extendLock(fullLock, additionalDays = 5, effectiveNowMillis = t0 + 1_000L)
+        assertEquals(SettingsProtection.FULL, extendedFull.settingsProtection)
+
+        val noneLock = TimeLockEngine.createNoEarlyUnlockLock(
+            durationDays = 7,
+            effectiveNowMillis = t0,
+            settingsProtection = SettingsProtection.NONE,
+        )
+        assertEquals(SettingsProtection.NONE, noneLock.settingsProtection)
+        val extendedNone = TimeLockEngine.extendLock(noneLock, additionalDays = 5, effectiveNowMillis = t0 + 1_000L)
+        assertEquals(SettingsProtection.NONE, extendedNone.settingsProtection)
+
+        // 2. Early unlock resets settingsProtection back to NONE
+        val unlockResult = TimeLockEngine.attemptEarlyUnlock(
+            state = targetedLock,
+            candidatePassword = "secret",
+            effectiveNowMillis = t0 + TimeLockEngine.DAY_MILLIS,
+        )
+        assertTrue(unlockResult is EarlyUnlockResult.Unlocked)
+        val unlockedState = (unlockResult as EarlyUnlockResult.Unlocked).clearedState
+        assertEquals(TimeLockMode.OFF, unlockedState.mode)
+        assertEquals(SettingsProtection.NONE, unlockedState.settingsProtection)
+
+        // 3. Natural lock expiration clears settingsProtection back to NONE via clearIfExpired
+        val stillActive = TimeLockEngine.clearIfExpired(fullLock, fullLock.lockedUntilMillis - 1L)
+        assertEquals(SettingsProtection.FULL, stillActive.settingsProtection)
+        val expiredCleared = TimeLockEngine.clearIfExpired(fullLock, fullLock.lockedUntilMillis)
+        assertEquals(TimeLockMode.OFF, expiredCleared.mode)
+        assertEquals(0L, expiredCleared.lockedUntilMillis)
+        assertEquals(SettingsProtection.NONE, expiredCleared.settingsProtection)
+
+        // 4. DataStore Preferences round-trip (TARGETED, FULL, NONE, plus cleared unlocked state)
+        listOf(targetedLock, fullLock, noneLock, unlockedState).forEach { expected ->
+            val prefs = mutablePreferencesOf()
+            FocusPreferencesStore.writeTimeLockState(prefs, expected)
+            val restored = FocusPreferencesStore.readTimeLockState(prefs)
+            assertEquals(expected, restored)
+        }
+
+        // 5. SharedPreferences mirror round-trip (TARGETED, FULL, NONE, plus cleared unlocked state)
+        listOf(targetedLock, fullLock, noneLock, unlockedState).forEach { expected ->
+            val fakePrefs = InMemorySharedPreferences()
+            val editor = fakePrefs.edit()
+            FocusSessionController.writeTimeLockMirror(editor, expected)
+            editor.apply()
+            val restored = FocusSessionController.readTimeLockMirror(fakePrefs)
+            assertEquals(expected.mode, restored.mode)
+            assertEquals(expected.lockedUntilMillis, restored.lockedUntilMillis)
+            assertEquals(expected.settingsProtection, restored.settingsProtection)
         }
     }
 
@@ -2453,7 +2567,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun timeLockGuard_blocksSettingsEvenWhenAutoTimeIsOffOnlyWhenOptedIn() {
+    fun timeLockGuard_blocksSettingsBeforeAutoTimeBranchForFullAndFailClosedTargeted() {
         val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
         val settingsCases = listOf(
             "com.android.settings" to "com.android.settings.Settings\$DateTimeSettingsActivity",
@@ -2461,8 +2575,7 @@ class ExampleUnitTest {
             "com.samsung.android.settings" to null,
         )
 
-        // When manually opted in (blockSettingsDuringTimeLock = true) and AUTO_TIME is OFF,
-        // package-level Settings blocking runs BEFORE the auto-time fail-closed branch.
+        // 1. FULL blocks Settings even with AUTO_TIME off (before the auto-time fail-closed branch)
         settingsCases.forEach { (pkg, cls) ->
             val decision = FocusGuardEvaluator.evaluatePackageBlock(
                 packageName = pkg,
@@ -2474,35 +2587,63 @@ class ExampleUnitTest {
                 autoTimeEnabled = false,
                 className = cls,
                 isTimeLockActive = true,
-                blockSettingsDuringTimeLock = true,
+                settingsProtection = SettingsProtection.FULL,
+                webGuardRunning = true,
             )
             assertTrue(
-                "Expected opted-in Time Lock Settings block to deny $pkg ($cls) even with AUTO_TIME off",
+                "Expected FULL to deny $pkg ($cls) even with AUTO_TIME off",
                 decision.shouldBlock,
             )
             assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
         }
 
-        // By default (blockSettingsDuringTimeLock = false), Date & Time Settings stays reachable
-        // when AUTO_TIME is off even while a Time Lock is active.
-        val defaultLockedSettings = FocusGuardEvaluator.evaluatePackageBlock(
-            packageName = "com.android.settings",
-            ownPackageName = ownPkg,
-            allowedExternalPackages = emptySet(),
-            activeImePackages = emptySet(),
-            isFocusActive = false,
-            appBlockingEnabled = true,
-            autoTimeEnabled = false,
-            className = "com.android.settings.Settings\$DateTimeSettingsActivity",
-            isTimeLockActive = true,
-            blockSettingsDuringTimeLock = false,
-        )
-        assertFalse(
-            "Date & Time Settings should remain reachable by default while locked when blockSettingsDuringTimeLock is false",
-            defaultLockedSettings.shouldBlock,
-        )
+        // 2. TARGETED with WebGuardService NOT running fails closed before auto-time branch too
+        settingsCases.forEach { (pkg, cls) ->
+            val decision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = false,
+                className = cls,
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.TARGETED,
+                webGuardRunning = false,
+            )
+            assertTrue(
+                "Expected TARGETED without WebGuardService to deny $pkg ($cls) even with AUTO_TIME off",
+                decision.shouldBlock,
+            )
+            assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
+        }
 
-        // When no Time Lock is active, Date & Time Settings stays reachable when AUTO_TIME is off
+        // 3. TARGETED with WebGuardService running OR NONE keeps Date & Time Settings reachable when AUTO_TIME is off
+        listOf(
+            SettingsProtection.TARGETED to true,
+            SettingsProtection.NONE to false,
+        ).forEach { (mode, webGuardRunning) ->
+            val allowedSettings = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                appBlockingEnabled = true,
+                autoTimeEnabled = false,
+                className = "com.android.settings.Settings\$DateTimeSettingsActivity",
+                isTimeLockActive = true,
+                settingsProtection = mode,
+                webGuardRunning = webGuardRunning,
+            )
+            assertFalse(
+                "Date & Time Settings should remain reachable while locked (mode=$mode, webGuard=$webGuardRunning)",
+                allowedSettings.shouldBlock,
+            )
+        }
+
+        // 4. When no Time Lock is active, Date & Time Settings stays reachable when AUTO_TIME is off
         val unlockedSettings = FocusGuardEvaluator.evaluatePackageBlock(
             packageName = "com.android.settings",
             ownPackageName = ownPkg,
@@ -2644,9 +2785,51 @@ class ExampleUnitTest {
             effectiveNowMillis = t0,
             autoTimeEnabled = true,
             accessibilityRunning = true,
+            settingsProtection = SettingsProtection.TARGETED,
+            webGuardRunning = true,
         )
         assertTrue(okResult is TimeLockActivationResult.Activated)
         assertTrue(TimeLockEngine.isActive((okResult as TimeLockActivationResult.Activated).state, t0))
+
+        // TARGETED requires WebGuardService running -> WEB_GUARD_NOT_RUNNING when off
+        val targetedNoWebGuard = TimeLockEngine.evaluateNoEarlyUnlockActivation(
+            current = unlocked,
+            durationDays = 7,
+            effectiveNowMillis = t0,
+            autoTimeEnabled = true,
+            accessibilityRunning = true,
+            settingsProtection = SettingsProtection.TARGETED,
+            webGuardRunning = false,
+        )
+        assertEquals(
+            TimeLockActivationResult.PrerequisitesNotMet(TimeLockPrerequisiteFailure.WEB_GUARD_NOT_RUNNING),
+            targetedNoWebGuard,
+        )
+
+        // FULL and NONE do NOT require WebGuardService
+        val fullNoWebGuard = TimeLockEngine.evaluateNoEarlyUnlockActivation(
+            current = unlocked,
+            durationDays = 7,
+            effectiveNowMillis = t0,
+            autoTimeEnabled = true,
+            accessibilityRunning = true,
+            settingsProtection = SettingsProtection.FULL,
+            webGuardRunning = false,
+        )
+        assertTrue(fullNoWebGuard is TimeLockActivationResult.Activated)
+        assertEquals(SettingsProtection.FULL, (fullNoWebGuard as TimeLockActivationResult.Activated).state.settingsProtection)
+
+        val noneNoWebGuard = TimeLockEngine.evaluateNoEarlyUnlockActivation(
+            current = unlocked,
+            durationDays = 7,
+            effectiveNowMillis = t0,
+            autoTimeEnabled = true,
+            accessibilityRunning = true,
+            settingsProtection = SettingsProtection.NONE,
+            webGuardRunning = false,
+        )
+        assertTrue(noneNoWebGuard is TimeLockActivationResult.Activated)
+        assertEquals(SettingsProtection.NONE, (noneNoWebGuard as TimeLockActivationResult.Activated).state.settingsProtection)
     }
 
     @Test
@@ -2704,8 +2887,8 @@ class ExampleUnitTest {
             assertEquals(BlockReason.TIME_LOCK_PROTECTED, decision.reason)
         }
 
-        // Settings is allowed by default in degraded Time Lock fallback unless opted in
-        val defaultSettingsDecision = FocusGuardEvaluator.evaluatePackageBlock(
+        // Degraded Time Lock fallback respects settingsProtection and webGuardRunning for Settings
+        val noneSettingsDecision = FocusGuardEvaluator.evaluatePackageBlock(
             packageName = "com.android.settings",
             ownPackageName = ownPkg,
             allowedExternalPackages = emptySet(),
@@ -2715,11 +2898,12 @@ class ExampleUnitTest {
             autoTimeEnabled = true,
             appRulesByPackage = emptyMap(),
             isTimeLockActive = true,
-            blockSettingsDuringTimeLock = false,
+            settingsProtection = SettingsProtection.NONE,
+            webGuardRunning = false,
         )
-        assertFalse(defaultSettingsDecision.shouldBlock)
+        assertFalse(noneSettingsDecision.shouldBlock)
 
-        val optInSettingsDecision = FocusGuardEvaluator.evaluatePackageBlock(
+        val targetedRunningDecision = FocusGuardEvaluator.evaluatePackageBlock(
             packageName = "com.android.settings",
             ownPackageName = ownPkg,
             allowedExternalPackages = emptySet(),
@@ -2729,10 +2913,42 @@ class ExampleUnitTest {
             autoTimeEnabled = true,
             appRulesByPackage = emptyMap(),
             isTimeLockActive = true,
-            blockSettingsDuringTimeLock = true,
+            settingsProtection = SettingsProtection.TARGETED,
+            webGuardRunning = true,
         )
-        assertTrue(optInSettingsDecision.shouldBlock)
-        assertEquals(BlockReason.TIME_LOCK_PROTECTED, optInSettingsDecision.reason)
+        assertFalse(targetedRunningDecision.shouldBlock)
+
+        val targetedStoppedFailClosedDecision = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.settings",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = emptyMap(),
+            isTimeLockActive = true,
+            settingsProtection = SettingsProtection.TARGETED,
+            webGuardRunning = false,
+        )
+        assertTrue(targetedStoppedFailClosedDecision.shouldBlock)
+        assertEquals(BlockReason.TIME_LOCK_PROTECTED, targetedStoppedFailClosedDecision.reason)
+
+        val fullSettingsDecision = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.settings",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            appBlockingEnabled = false,
+            autoTimeEnabled = true,
+            appRulesByPackage = emptyMap(),
+            isTimeLockActive = true,
+            settingsProtection = SettingsProtection.FULL,
+            webGuardRunning = true,
+        )
+        assertTrue(fullSettingsDecision.shouldBlock)
+        assertEquals(BlockReason.TIME_LOCK_PROTECTED, fullSettingsDecision.reason)
     }
 
     @Test
@@ -2763,6 +2979,50 @@ class ExampleUnitTest {
         )
     }
 }
+
+private class InMemorySharedPreferences : SharedPreferences {
+    private val map = linkedMapOf<String, Any?>()
+
+    override fun getAll(): MutableMap<String, *> = map.toMutableMap()
+    override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+        (map[key] as? Set<String>)?.toMutableSet() ?: defValues
+    override fun getInt(key: String?, defValue: Int): Int = (map[key] as? Int) ?: defValue
+    override fun getLong(key: String?, defValue: Long): Long = (map[key] as? Long) ?: defValue
+    override fun getFloat(key: String?, defValue: Float): Float = (map[key] as? Float) ?: defValue
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean = (map[key] as? Boolean) ?: defValue
+    override fun contains(key: String?): Boolean = map.containsKey(key)
+    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+    override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+        private val pending = linkedMapOf<String, Any?>()
+        private var clearRequested = false
+
+        override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+        override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { if (key != null) pending[key] = values?.toSet() }
+        override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+        override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+        override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+        override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+        override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+        override fun clear() = apply { clearRequested = true }
+
+        override fun commit(): Boolean {
+            apply()
+            return true
+        }
+
+        override fun apply() {
+            if (clearRequested) map.clear()
+            pending.forEach { (k, v) ->
+                if (v == null) map.remove(k) else map[k] = v
+            }
+        }
+    }
+}
+
 
 
 
