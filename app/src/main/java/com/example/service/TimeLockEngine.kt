@@ -66,6 +66,18 @@ enum class PrayerConfigMutation {
     SET_OFFSET_MINUTES,
 }
 
+enum class TimeLockPrerequisiteFailure {
+    AUTO_TIME_OFF,
+    ACCESSIBILITY_NOT_RUNNING,
+    BOTH_MISSING,
+}
+
+sealed class TimeLockActivationResult {
+    data class Activated(val state: TimeLockState) : TimeLockActivationResult()
+    data class AlreadyActive(val remainingLockMillis: Long) : TimeLockActivationResult()
+    data class PrerequisitesNotMet(val failure: TimeLockPrerequisiteFailure) : TimeLockActivationResult()
+}
+
 /**
  * Pure policy and PBKDF2 cryptography engine for opt-in Time Lock (1–90 days).
  *
@@ -118,34 +130,6 @@ object TimeLockEngine {
         isLoosening: Boolean,
         effectiveNowMillis: Long,
     ): Boolean = isLoosening && isActive(state, effectiveNowMillis)
-
-    const val DEFAULT_STRICT_LOCK_ON_SETUP: Boolean = true
-
-    /**
-     * Returns true when the Time Lock creation UI should show the Strict Lock recommendation
-     * prompt (whenever Strict Lock is currently turned off).
-     */
-    fun shouldRecommendStrictLockOnSetup(isStrictLockCurrentlyEnabled: Boolean): Boolean =
-        !isStrictLockCurrentlyEnabled
-
-    /**
-     * Resolves the Strict Lock value to apply upon Time Lock activation:
-     * preserves an already-enabled Strict Lock setting, otherwise applies the setup switch
-     * (which defaults to ON).
-     */
-    fun resolveStrictLockOnActivation(
-        isStrictLockCurrentlyEnabled: Boolean,
-        setupSwitchEnabled: Boolean,
-    ): Boolean = isStrictLockCurrentlyEnabled || setupSwitchEnabled
-
-    /**
-     * Turning off Strict Lock weakens Time Lock protection and counts as loosening;
-     * turning it on is tightening and is always allowed immediately.
-     */
-    fun isStrictLockToggleLoosening(
-        currentlyEnabled: Boolean,
-        nextEnabled: Boolean,
-    ): Boolean = currentlyEnabled && !nextEnabled
 
     val APP_PERMISSION_MODES: List<String> = listOf(
         "Unrestricted",
@@ -223,21 +207,105 @@ object TimeLockEngine {
     }
 
     /**
+     * Validates prerequisites required to create a new Time Lock:
+     * both `Settings.Global.AUTO_TIME` and the running Accessibility Guard service must be active.
+     */
+    fun checkActivationPrerequisites(
+        autoTimeEnabled: Boolean,
+        accessibilityRunning: Boolean,
+    ): TimeLockPrerequisiteFailure? = when {
+        !autoTimeEnabled && !accessibilityRunning -> TimeLockPrerequisiteFailure.BOTH_MISSING
+        !autoTimeEnabled -> TimeLockPrerequisiteFailure.AUTO_TIME_OFF
+        !accessibilityRunning -> TimeLockPrerequisiteFailure.ACCESSIBILITY_NOT_RUNNING
+        else -> null
+    }
+
+    /**
+     * Evaluates activating a new No-Early-Unlock Time Lock, refusing if a lock is already active
+     * or if AUTO_TIME / Accessibility Guard service prerequisites are not met.
+     */
+    fun evaluateNoEarlyUnlockActivation(
+        current: TimeLockState,
+        durationDays: Int,
+        effectiveNowMillis: Long,
+        autoTimeEnabled: Boolean,
+        accessibilityRunning: Boolean,
+    ): TimeLockActivationResult {
+        if (isActive(current, effectiveNowMillis)) {
+            return TimeLockActivationResult.AlreadyActive(
+                remainingLockMillis = remainingLockMillis(current, effectiveNowMillis),
+            )
+        }
+        val prereqFailure = checkActivationPrerequisites(
+            autoTimeEnabled = autoTimeEnabled,
+            accessibilityRunning = accessibilityRunning,
+        )
+        if (prereqFailure != null) {
+            return TimeLockActivationResult.PrerequisitesNotMet(prereqFailure)
+        }
+        return TimeLockActivationResult.Activated(
+            state = createNoEarlyUnlockLock(durationDays, effectiveNowMillis),
+        )
+    }
+
+    /**
+     * Evaluates activating a new Password Time Lock, refusing if a lock is already active
+     * or if AUTO_TIME / Accessibility Guard service prerequisites are not met.
+     */
+    fun evaluatePasswordActivation(
+        current: TimeLockState,
+        durationDays: Int,
+        password: String,
+        effectiveNowMillis: Long,
+        autoTimeEnabled: Boolean,
+        accessibilityRunning: Boolean,
+        iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+    ): TimeLockActivationResult {
+        if (isActive(current, effectiveNowMillis)) {
+            return TimeLockActivationResult.AlreadyActive(
+                remainingLockMillis = remainingLockMillis(current, effectiveNowMillis),
+            )
+        }
+        val prereqFailure = checkActivationPrerequisites(
+            autoTimeEnabled = autoTimeEnabled,
+            accessibilityRunning = accessibilityRunning,
+        )
+        if (prereqFailure != null) {
+            return TimeLockActivationResult.PrerequisitesNotMet(prereqFailure)
+        }
+        return TimeLockActivationResult.Activated(
+            state = createPasswordLock(durationDays, password, effectiveNowMillis, iterations),
+        )
+    }
+
+    /**
      * Attempts to activate a new No-Early-Unlock Time Lock. Refuses (returns null) if a
-     * Time Lock is already active — only [extendLock] is allowed while locked.
+     * Time Lock is already active or if required prerequisites are not met.
      */
     fun tryActivateNoEarlyUnlockLock(
         current: TimeLockState,
         durationDays: Int,
         effectiveNowMillis: Long,
+        autoTimeEnabled: Boolean = true,
+        accessibilityRunning: Boolean = true,
     ): TimeLockState? {
-        if (isActive(current, effectiveNowMillis)) return null
-        return createNoEarlyUnlockLock(durationDays, effectiveNowMillis)
+        return when (
+            val result = evaluateNoEarlyUnlockActivation(
+                current = current,
+                durationDays = durationDays,
+                effectiveNowMillis = effectiveNowMillis,
+                autoTimeEnabled = autoTimeEnabled,
+                accessibilityRunning = accessibilityRunning,
+            )
+        ) {
+            is TimeLockActivationResult.Activated -> result.state
+            else -> null
+        }
     }
 
     /**
      * Attempts to activate a new Password Time Lock. Refuses (returns null) if a
-     * Time Lock is already active — only [extendLock] is allowed while locked.
+     * Time Lock is already active or if required prerequisites are not met.
      */
     fun tryActivatePasswordLock(
         current: TimeLockState,
@@ -245,9 +313,23 @@ object TimeLockEngine {
         password: String,
         effectiveNowMillis: Long,
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        autoTimeEnabled: Boolean = true,
+        accessibilityRunning: Boolean = true,
     ): TimeLockState? {
-        if (isActive(current, effectiveNowMillis)) return null
-        return createPasswordLock(durationDays, password, effectiveNowMillis, iterations)
+        return when (
+            val result = evaluatePasswordActivation(
+                current = current,
+                durationDays = durationDays,
+                password = password,
+                effectiveNowMillis = effectiveNowMillis,
+                autoTimeEnabled = autoTimeEnabled,
+                accessibilityRunning = accessibilityRunning,
+                iterations = iterations,
+            )
+        ) {
+            is TimeLockActivationResult.Activated -> result.state
+            else -> null
+        }
     }
 
     fun createNoEarlyUnlockLock(

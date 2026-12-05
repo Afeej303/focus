@@ -103,7 +103,6 @@ object FocusSessionController {
     private const val KEY_PINNED_TZ = "pinned_tz"
     private const val KEY_AUTO_START_SCHEDULES = "auto_start_schedules"
     private const val KEY_APP_BLOCKING_ENABLED = "app_blocking_enabled"
-    private const val KEY_STRICT_LOCK_ENABLED = "strict_lock_enabled"
     private const val KEY_TIME_LOCK_MODE = "time_lock_mode"
     private const val KEY_TIME_LOCK_UNTIL = "time_lock_until"
 
@@ -124,6 +123,9 @@ object FocusSessionController {
 
     private val _accessibilityGuardEnabled = MutableStateFlow(false)
     val accessibilityGuardEnabled: StateFlow<Boolean> = _accessibilityGuardEnabled.asStateFlow()
+
+    private val _accessibilityServiceRunning = MutableStateFlow(FocusGuardAccessibilityService.isRunning)
+    val accessibilityServiceRunning: StateFlow<Boolean> = _accessibilityServiceRunning.asStateFlow()
 
     private val _usageAccessGranted = MutableStateFlow(false)
     val usageAccessGranted: StateFlow<Boolean> = _usageAccessGranted.asStateFlow()
@@ -187,9 +189,6 @@ object FocusSessionController {
 
     @Volatile
     private var appBlockingEnabledCache: Boolean = true
-
-    @Volatile
-    private var strictLockEnabledCache: Boolean = false
 
     @Volatile
     private var timeLockStateSnapshot: TimeLockState = TimeLockState()
@@ -572,6 +571,7 @@ object FocusSessionController {
 
     fun onAccessibilityGuardStateChanged(context: Context, running: Boolean) {
         val appContext = context.applicationContext
+        _accessibilityServiceRunning.value = running && FocusGuardAccessibilityService.isRunning
         _accessibilityGuardEnabled.value = running || FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
         syncDegradedModeState(appContext)
     }
@@ -595,6 +595,7 @@ object FocusSessionController {
 
     private fun refreshGuardPermissionsOnly(appContext: Context) {
         _overlayPermissionGranted.value = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
+        _accessibilityServiceRunning.value = FocusGuardAccessibilityService.isRunning
         _accessibilityGuardEnabled.value = FocusGuardEvaluator.isAccessibilityGuardEnabled(appContext)
         _usageAccessGranted.value = FocusGuardEvaluator.isUsageAccessGranted(appContext)
         _autoTimeEnabled.value = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
@@ -634,13 +635,6 @@ object FocusSessionController {
         }
         writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
         syncDegradedModeState(appContext)
-    }
-
-    fun setStrictLockEnabledCache(context: Context, enabled: Boolean) {
-        val appContext = context.applicationContext
-        strictLockEnabledCache = enabled
-        preferencesSnapshot = preferencesSnapshot.copy(strictLockEnabled = enabled)
-        writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
     }
 
     fun updateTimeLockStateCache(context: Context, state: TimeLockState) {
@@ -721,7 +715,6 @@ object FocusSessionController {
             },
             className = className,
             isTimeLockActive = isTimeLockActive,
-            strictLockEnabled = strictLockEnabledCache,
         )
 
         if (decision.shouldBlock) {
@@ -839,7 +832,6 @@ object FocusSessionController {
                 }
             },
             isTimeLockActive = isTimeLockActive,
-            strictLockEnabled = strictLockEnabledCache,
         )
     }
 
@@ -1790,7 +1782,6 @@ object FocusSessionController {
             }
             pinnedTimeZoneIdSnapshot = pinnedTz
             appBlockingEnabledCache = sp.getBoolean(KEY_APP_BLOCKING_ENABLED, true)
-            strictLockEnabledCache = sp.getBoolean(KEY_STRICT_LOCK_ENABLED, false)
             timeLockStateSnapshot = TimeLockState(
                 mode = TimeLockMode.fromNameOrDefault(sp.getString(KEY_TIME_LOCK_MODE, null)),
                 lockedUntilMillis = sp.getLong(KEY_TIME_LOCK_UNTIL, 0L),
@@ -1798,7 +1789,6 @@ object FocusSessionController {
             preferencesSnapshot = preferencesSnapshot.copy(
                 autoStartSchedules = sp.getBoolean(KEY_AUTO_START_SCHEDULES, true),
                 appBlockingEnabled = appBlockingEnabledCache,
-                strictLockEnabled = strictLockEnabledCache,
                 pinnedTimeZoneId = pinnedTz,
             )
 
@@ -1849,7 +1839,6 @@ object FocusSessionController {
             }
             putBoolean(KEY_AUTO_START_SCHEDULES, preferencesSnapshot.autoStartSchedules)
             putBoolean(KEY_APP_BLOCKING_ENABLED, appBlockingEnabledCache)
-            putBoolean(KEY_STRICT_LOCK_ENABLED, strictLockEnabledCache)
             putString(KEY_TIME_LOCK_MODE, timeLockStateSnapshot.mode.name)
             putLong(KEY_TIME_LOCK_UNTIL, timeLockStateSnapshot.lockedUntilMillis)
             if (activeWindow != null) {
@@ -1923,7 +1912,6 @@ object FocusSessionController {
         permittedAppRulesSnapshot = emptyList()
         customAllowedAppsSnapshot = customAllowed
         appBlockingEnabledCache = prefs.appBlockingEnabled
-        strictLockEnabledCache = prefs.strictLockEnabled
         dialerAndEmergencyPackagesCache = FocusGuardEvaluator.resolveDialerAndEmergencyPackages(appContext)
         resolvedSettingsPackagesCache = FocusGuardEvaluator.resolveDateSettingsPackages(appContext)
         allowedExternalPackagesCache = FocusGuardEvaluator.resolveAllowedExternalPackages(
@@ -1978,7 +1966,6 @@ object FocusSessionController {
                 pinnedTimeZoneIdSnapshot = resolvedTz
                 preferencesSnapshot = prefs.copy(pinnedTimeZoneId = resolvedTz)
                 appBlockingEnabledCache = prefs.appBlockingEnabled
-                strictLockEnabledCache = prefs.strictLockEnabled
                 writeMirrorSync(appContext, manualWindowSnapshot, lastPersistedActiveWindow)
                 boundaryCache.invalidate()
                 scheduleNextBoundaryWakeJob(appContext)

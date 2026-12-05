@@ -67,7 +67,6 @@ fun SettingsScreen(
     onToggleBlockNotifications: (Boolean) -> Unit,
     onToggleDimLockScreen: (Boolean) -> Unit,
     onToggleAutoStartSchedules: (Boolean) -> Unit,
-    onToggleStrictLock: (Boolean) -> Unit = {},
     onRequestOverlayPermission: () -> Unit,
     onRequestAccessibilityGuard: () -> Unit = {},
     onRequestUsageAccess: () -> Unit = {},
@@ -77,8 +76,8 @@ fun SettingsScreen(
     onRequestDisableDeviceAdmin: () -> Unit = {},
     onAttemptDisableDeviceAdminWithPassword: (String) -> Unit = {},
     onClearAdminDisableFeedback: () -> Unit = {},
-    onActivatePasswordTimeLock: (Int, String, Boolean) -> Unit = { _, _, _ -> },
-    onActivateNoEarlyUnlockTimeLock: (Int, Boolean) -> Unit = { _, _ -> },
+    onActivatePasswordTimeLock: (Int, String) -> Unit = { _, _ -> },
+    onActivateNoEarlyUnlockTimeLock: (Int) -> Unit = {},
     onExtendTimeLock: (Int) -> Unit = {},
     onAttemptEarlyUnlock: (String) -> Unit = {},
     onDismissTimeLockNotice: () -> Unit = {},
@@ -169,12 +168,12 @@ fun SettingsScreen(
                                     prompt.missingOverlay -> onRequestOverlayPermission()
                                     prompt.missingAccessibility -> onRequestAccessibilityGuard()
                                     prompt.missingUsageAccess -> onRequestUsageAccess()
-                                    prompt.missingExactAlarm -> onRequestExactAlarmPermission()
                                     prompt.missingAutoTime -> onRequestAutoTimeSettings()
                                 }
                             }
                         },
                         onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                        onEnableExactAlarm = onRequestExactAlarmPermission,
                     )
                 }
             }
@@ -274,30 +273,20 @@ fun SettingsScreen(
 
             item(key = "time_lock_section") {
                 Spacer(modifier = Modifier.height(4.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TimeLockCard(
-                        timeLockState = uiState.timeLockState,
-                        effectiveNowMillis = uiState.effectiveNowMillis,
-                        onEnableClick = {
-                            if (!uiState.isTimeLockActive) {
-                                showTimeLockSetup = true
-                            }
-                        },
-                        onExtendClick = { showTimeLockExtend = true },
-                        onUnlockClick = {
-                            onClearTimeLockUnlockFeedback()
-                            showTimeLockUnlock = true
-                        },
-                    )
-                    SettingsToggleCard(
-                        title = stringResource(R.string.settings_strict_lock_title),
-                        subtitle = stringResource(R.string.settings_strict_lock_desc),
-                        checked = uiState.preferences.strictLockEnabled,
-                        onToggle = { onToggleStrictLock(!uiState.preferences.strictLockEnabled) },
-                        testTag = "rule_strict_lock",
-                        showLockIcon = uiState.isTimeLockActive && uiState.preferences.strictLockEnabled,
-                    )
-                }
+                TimeLockCard(
+                    timeLockState = uiState.timeLockState,
+                    effectiveNowMillis = uiState.effectiveNowMillis,
+                    onEnableClick = {
+                        if (!uiState.isTimeLockActive) {
+                            showTimeLockSetup = true
+                        }
+                    },
+                    onExtendClick = { showTimeLockExtend = true },
+                    onUnlockClick = {
+                        onClearTimeLockUnlockFeedback()
+                        showTimeLockUnlock = true
+                    },
+                )
             }
 
             item(key = "prayer_tz_header") {
@@ -447,7 +436,8 @@ fun SettingsScreen(
             onActivatePassword = onActivatePasswordTimeLock,
             onActivateNoEarlyUnlock = onActivateNoEarlyUnlockTimeLock,
             isTimeLockActive = uiState.isTimeLockActive,
-            isStrictLockCurrentlyEnabled = uiState.preferences.strictLockEnabled,
+            isAutoTimeEnabled = uiState.hasAutoTimeEnabled,
+            isAccessibilityServiceRunning = uiState.isAccessibilityServiceRunning,
         )
     }
 

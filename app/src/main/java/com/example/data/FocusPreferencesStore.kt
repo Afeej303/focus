@@ -26,16 +26,15 @@ import java.util.TimeZone
 private val Context.focusDataStore: DataStore<Preferences> by preferencesDataStore(name = "vesper_focus_prefs")
 
 data class FocusPreferences(
-    val customDurationMinutes: Int = 1,
+    val customDurationMinutes: Int = 45,
     val blockNotifications: Boolean = true,
     val dimLockScreen: Boolean = true,
     val autoStartSchedules: Boolean = true,
     val appBlockingEnabled: Boolean = true,
-    val strictLockEnabled: Boolean = false,
     val pinnedTimeZoneId: String = "",
     val activeSessionTitle: String = "Deep Work",
-    val activeSessionMaxSeconds: Int = 60,
-    val activeSessionRemainingSeconds: Int = 60,
+    val activeSessionMaxSeconds: Int = 45 * 60,
+    val activeSessionRemainingSeconds: Int = 45 * 60,
     val activeSessionUntilLabel: String = "Until 09:00 AM",
     val focusNotesText: String = "",
 )
@@ -47,7 +46,6 @@ class FocusPreferencesStore(private val context: Context) {
         val DIM_LOCK_SCREEN = booleanPreferencesKey("dim_lock_screen")
         val AUTO_START_SCHEDULES = booleanPreferencesKey("auto_start_schedules")
         val APP_BLOCKING_ENABLED = booleanPreferencesKey("app_blocking_enabled")
-        val STRICT_LOCK_ENABLED = booleanPreferencesKey("strict_lock_enabled")
         val PINNED_TIMEZONE_ID = stringPreferencesKey("pinned_timezone_id")
         val ACTIVE_SESSION_TITLE = stringPreferencesKey("active_session_title")
         val ACTIVE_SESSION_MAX_SECONDS = intPreferencesKey("active_session_max_seconds")
@@ -96,17 +94,16 @@ class FocusPreferencesStore(private val context: Context) {
 
     val preferencesFlow: Flow<FocusPreferences> = context.focusDataStore.data.map { prefs ->
         FocusPreferences(
-            customDurationMinutes = (prefs[Keys.CUSTOM_DURATION_MINUTES] ?: 1)
+            customDurationMinutes = (prefs[Keys.CUSTOM_DURATION_MINUTES] ?: 45)
                 .coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
             blockNotifications = prefs[Keys.BLOCK_NOTIFICATIONS] ?: true,
             dimLockScreen = prefs[Keys.DIM_LOCK_SCREEN] ?: true,
             autoStartSchedules = prefs[Keys.AUTO_START_SCHEDULES] ?: true,
             appBlockingEnabled = prefs[Keys.APP_BLOCKING_ENABLED] ?: true,
-            strictLockEnabled = prefs[Keys.STRICT_LOCK_ENABLED] ?: false,
             pinnedTimeZoneId = prefs[Keys.PINNED_TIMEZONE_ID].orEmpty(),
             activeSessionTitle = prefs[Keys.ACTIVE_SESSION_TITLE] ?: "Deep Work",
-            activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: 60,
-            activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: 60,
+            activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: (45 * 60),
+            activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: (45 * 60),
             activeSessionUntilLabel = prefs[Keys.ACTIVE_SESSION_UNTIL_LABEL] ?: "Until 09:00 AM",
             focusNotesText = prefs[Keys.FOCUS_NOTES_TEXT] ?: "",
         )
@@ -216,12 +213,6 @@ class FocusPreferencesStore(private val context: Context) {
     suspend fun setAppBlockingEnabled(enabled: Boolean) {
         context.focusDataStore.edit { prefs ->
             prefs[Keys.APP_BLOCKING_ENABLED] = enabled
-        }
-    }
-
-    suspend fun setStrictLockEnabled(enabled: Boolean) {
-        context.focusDataStore.edit { prefs ->
-            prefs[Keys.STRICT_LOCK_ENABLED] = enabled
         }
     }
 

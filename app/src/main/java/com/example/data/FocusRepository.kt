@@ -175,10 +175,6 @@ class FocusRepository(
         prefsStore.setAppBlockingEnabled(enabled)
     }
 
-    suspend fun setStrictLockEnabled(enabled: Boolean) {
-        prefsStore.setStrictLockEnabled(enabled)
-    }
-
     suspend fun startSession(
         title: String,
         durationMinutes: Int,

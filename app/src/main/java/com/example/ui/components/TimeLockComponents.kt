@@ -47,6 +47,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.service.TimeLockEngine
 import com.example.service.TimeLockMode
+import com.example.service.TimeLockPrerequisiteFailure
 import com.example.service.TimeLockState
 import com.example.ui.theme.VesperError
 import com.example.ui.theme.VesperOnPrimary
@@ -273,24 +274,31 @@ fun TimeLockCard(
 @Composable
 fun TimeLockSetupDialog(
     onDismiss: () -> Unit,
-    onActivatePassword: (durationDays: Int, password: String, enableStrictLock: Boolean) -> Unit,
-    onActivateNoEarlyUnlock: (durationDays: Int, enableStrictLock: Boolean) -> Unit,
+    onActivatePassword: (durationDays: Int, password: String) -> Unit,
+    onActivateNoEarlyUnlock: (durationDays: Int) -> Unit,
     isTimeLockActive: Boolean = false,
-    isStrictLockCurrentlyEnabled: Boolean = false,
+    isAutoTimeEnabled: Boolean = true,
+    isAccessibilityServiceRunning: Boolean = true,
 ) {
     if (isTimeLockActive) return
     var selectedDays by remember { mutableIntStateOf(7) }
     var selectedMode by remember { mutableStateOf(TimeLockMode.PASSWORD) }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var enableStrictLock by remember(isStrictLockCurrentlyEnabled) {
-        mutableStateOf(TimeLockEngine.DEFAULT_STRICT_LOCK_ON_SETUP)
-    }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val showStrictLockPrompt = TimeLockEngine.shouldRecommendStrictLockOnSetup(
-        isStrictLockCurrentlyEnabled = isStrictLockCurrentlyEnabled,
+    val prereqFailure = TimeLockEngine.checkActivationPrerequisites(
+        autoTimeEnabled = isAutoTimeEnabled,
+        accessibilityRunning = isAccessibilityServiceRunning,
     )
+    val canStartLock = prereqFailure == null
+    val prereqMessage = when (prereqFailure) {
+        TimeLockPrerequisiteFailure.BOTH_MISSING -> stringResource(R.string.time_lock_prereq_both_missing)
+        TimeLockPrerequisiteFailure.AUTO_TIME_OFF -> stringResource(R.string.time_lock_prereq_auto_time_off)
+        TimeLockPrerequisiteFailure.ACCESSIBILITY_NOT_RUNNING -> stringResource(R.string.time_lock_prereq_accessibility_off)
+        null -> null
+    }
+
     val dayPresets = listOf(1, 3, 7, 14, 30, 60, 90)
     val shortError = stringResource(R.string.time_lock_password_too_short, TimeLockEngine.MIN_PASSWORD_LENGTH)
     val mismatchError = stringResource(R.string.time_lock_password_mismatch)
@@ -491,49 +499,49 @@ fun TimeLockSetupDialog(
                 }
             }
 
-            if (showStrictLockPrompt) {
-                Column(
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("time_lock_setup_settings_notice")
+                    .neuPressed(16.dp, VesperSurfaceContainerLow)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = VesperPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.time_lock_setup_settings_notice_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VesperOnSurface,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.time_lock_setup_settings_notice_body),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperOnSurfaceVariant,
+                )
+            }
+
+            if (prereqMessage != null) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("time_lock_setup_strict_lock_prompt")
+                        .testTag("time_lock_setup_prereq_notice")
                         .neuPressed(16.dp, VesperSurfaceContainerLow)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = null,
-                                tint = VesperPrimary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.time_lock_setup_strict_lock_title),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = VesperOnSurface,
-                            )
-                        }
-                        VesperToggleSwitch(
-                            checked = enableStrictLock,
-                            onCheckedChange = { enableStrictLock = !enableStrictLock },
-                            modifier = Modifier.testTag("time_lock_setup_strict_lock_toggle"),
-                        )
-                    }
                     Text(
-                        text = stringResource(R.string.time_lock_setup_strict_lock_note),
+                        text = prereqMessage,
                         style = MaterialTheme.typography.labelSmall,
-                        color = VesperOnSurfaceVariant,
+                        color = VesperError,
                     )
                 }
             }
@@ -572,13 +580,15 @@ fun TimeLockSetupDialog(
                         .weight(1.4f)
                         .testTag("time_lock_confirm_activate")
                         .minimumInteractiveComponentSize()
-                        .neuRaised(18.dp, VesperPrimary, NeuDepth.RaisedSmall)
+                        .then(
+                            if (canStartLock) {
+                                Modifier.neuRaised(18.dp, VesperPrimary, NeuDepth.RaisedSmall)
+                            } else {
+                                Modifier.neuPressed(18.dp, VesperSurfaceContainerLow)
+                            },
+                        )
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable {
-                            val resolvedStrictLock = TimeLockEngine.resolveStrictLockOnActivation(
-                                isStrictLockCurrentlyEnabled = isStrictLockCurrentlyEnabled,
-                                setupSwitchEnabled = enableStrictLock,
-                            )
+                        .clickable(enabled = canStartLock) {
                             if (selectedMode == TimeLockMode.PASSWORD) {
                                 when {
                                     password.length < TimeLockEngine.MIN_PASSWORD_LENGTH -> {
@@ -588,12 +598,12 @@ fun TimeLockSetupDialog(
                                         validationError = mismatchError
                                     }
                                     else -> {
-                                        onActivatePassword(selectedDays, password, resolvedStrictLock)
+                                        onActivatePassword(selectedDays, password)
                                         onDismiss()
                                     }
                                 }
                             } else {
-                                onActivateNoEarlyUnlock(selectedDays, resolvedStrictLock)
+                                onActivateNoEarlyUnlock(selectedDays)
                                 onDismiss()
                             }
                         }
@@ -603,7 +613,7 @@ fun TimeLockSetupDialog(
                     Text(
                         text = stringResource(R.string.time_lock_activate_cta),
                         style = MaterialTheme.typography.labelLarge,
-                        color = VesperOnPrimary,
+                        color = if (canStartLock) VesperOnPrimary else VesperOnSurfaceVariant,
                     )
                 }
             }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
@@ -39,17 +40,21 @@ import com.example.ui.theme.VesperSurfaceContainerLow
 
 /**
  * Unified setup permissions banner displayed across all app screens:
- * - When any core permission (Overlay, Accessibility Guard, Usage Access, Alarms & reminders,
- *   or Automatic Date & Time) is missing, prompts the user to enable permissions.
- * - When all 5 core permissions are granted but Uninstall protection (Device Admin) is off,
- *   prompts the user to enable Uninstall protection.
- * - Renders nothing once every permission and Uninstall protection are active.
+ * - When any required core permission (Overlay, Accessibility Guard, Usage Access, or
+ *   Automatic Date & Time) is missing, prompts the user to enable permissions (and notes
+ *   Alarms & reminders as recommended if off).
+ * - When all 4 required core permissions are granted but Uninstall protection (Device Admin)
+ *   is off, prompts the user to enable Uninstall protection.
+ * - When all required permissions and Uninstall protection are active but Alarms & reminders
+ *   is off, shows a recommended prompt ("ends the lock on time").
+ * - Renders nothing once everything is enabled.
  */
 @Composable
 fun SetupPermissionsBanner(
     promptState: SetupPermissionPromptState,
     onEnablePermissions: () -> Unit,
     onEnableUninstallProtection: () -> Unit,
+    onEnableExactAlarm: () -> Unit = onEnablePermissions,
     modifier: Modifier = Modifier,
 ) {
     when (promptState) {
@@ -60,7 +65,6 @@ fun SetupPermissionsBanner(
                 if (promptState.missingOverlay) add(stringResource(R.string.permissions_short_overlay))
                 if (promptState.missingAccessibility) add(stringResource(R.string.permissions_short_accessibility))
                 if (promptState.missingUsageAccess) add(stringResource(R.string.permissions_short_usage))
-                if (promptState.missingExactAlarm) add(stringResource(R.string.permissions_short_exact_alarm))
                 if (promptState.missingAutoTime) add(stringResource(R.string.permissions_short_auto_time))
             }.joinToString(", ")
 
@@ -71,6 +75,11 @@ fun SetupPermissionsBanner(
                     promptState.missingCount,
                     missingLabels,
                 ),
+                footnote = if (promptState.exactAlarmRecommended) {
+                    stringResource(R.string.permissions_recommended_exact_alarm_note)
+                } else {
+                    null
+                },
                 ctaLabel = stringResource(R.string.permissions_prompt_cta),
                 icon = Icons.Outlined.WarningAmber,
                 backgroundColor = VesperPrimaryContainer,
@@ -81,16 +90,36 @@ fun SetupPermissionsBanner(
             )
         }
 
-        SetupPermissionPromptState.EnableUninstallProtection -> {
+        is SetupPermissionPromptState.EnableUninstallProtection -> {
             PermissionPromptCard(
                 title = stringResource(R.string.uninstall_protection_prompt_title),
                 description = stringResource(R.string.uninstall_protection_prompt_desc),
+                footnote = if (promptState.exactAlarmRecommended) {
+                    stringResource(R.string.permissions_recommended_exact_alarm_note)
+                } else {
+                    null
+                },
                 ctaLabel = stringResource(R.string.permissions_prompt_cta),
                 icon = Icons.Outlined.Security,
                 backgroundColor = VesperSurfaceContainer,
                 cardTestTag = "uninstall_protection_prompt_banner",
                 buttonTestTag = "enable_uninstall_protection_prompt_button",
                 onActionClick = onEnableUninstallProtection,
+                modifier = modifier,
+            )
+        }
+
+        SetupPermissionPromptState.RecommendedExactAlarm -> {
+            PermissionPromptCard(
+                title = stringResource(R.string.permissions_recommended_exact_alarm_title),
+                description = stringResource(R.string.permissions_recommended_exact_alarm_desc),
+                footnote = null,
+                ctaLabel = stringResource(R.string.permissions_prompt_cta),
+                icon = Icons.Outlined.Alarm,
+                backgroundColor = VesperSurfaceContainer,
+                cardTestTag = "recommended_exact_alarm_banner",
+                buttonTestTag = "enable_recommended_exact_alarm_button",
+                onActionClick = onEnableExactAlarm,
                 modifier = modifier,
             )
         }
@@ -101,6 +130,7 @@ fun SetupPermissionsBanner(
 private fun PermissionPromptCard(
     title: String,
     description: String,
+    footnote: String?,
     ctaLabel: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     backgroundColor: androidx.compose.ui.graphics.Color,
@@ -153,6 +183,13 @@ private fun PermissionPromptCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = VesperOnSurfaceVariant,
             )
+            if (footnote != null) {
+                Text(
+                    text = footnote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VesperPrimary,
+                )
+            }
         }
 
         Box(

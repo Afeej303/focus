@@ -111,6 +111,7 @@ fun FocusSessionOverlayScreen(
     onOpenRules: () -> Unit,
     onOpenApps: () -> Unit = onOpenRules,
     onRequestOverlayPermission: () -> Unit,
+    onRequestExactAlarmPermission: () -> Unit = {},
     onRequestEnableDeviceAdmin: () -> Unit = {},
     onDismissTimeLockNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -218,6 +219,7 @@ fun FocusSessionOverlayScreen(
                                 promptState = permissionPrompt,
                                 onEnablePermissions = onOpenRules,
                                 onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                                onEnableExactAlarm = onRequestExactAlarmPermission,
                             )
                         }
                         AllowedAppsSection(
@@ -256,6 +258,7 @@ fun FocusSessionOverlayScreen(
                                 promptState = permissionPrompt,
                                 onEnablePermissions = onOpenRules,
                                 onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                                onEnableExactAlarm = onRequestExactAlarmPermission,
                             )
                         }
                     }

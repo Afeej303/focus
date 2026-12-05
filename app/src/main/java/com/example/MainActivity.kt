@@ -289,6 +289,7 @@ fun VesperFocusApp(
                     onOpenRules = { navigateToTab(VesperNavRoutes.ROUTE_SETTINGS) },
                     onOpenApps = { navigateToTab(VesperNavRoutes.ROUTE_APPS) },
                     onRequestOverlayPermission = openOverlayPermissionSettings,
+                    onRequestExactAlarmPermission = openExactAlarmPermissionSettings,
                     onRequestEnableDeviceAdmin = requestEnableDeviceAdmin,
                     onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
                 )
@@ -330,6 +331,7 @@ fun VesperFocusApp(
                     onAddCustomAllowedApps = viewModel::addCustomAllowedApps,
                     onRemoveCustomAllowedApp = viewModel::removeCustomAllowedApp,
                     onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
+                    onRequestExactAlarmPermission = openExactAlarmPermissionSettings,
                     onOpenSettings = { navigateToTab(VesperNavRoutes.ROUTE_SETTINGS) },
                     onRequestEnableDeviceAdmin = requestEnableDeviceAdmin,
                     onBack = null,
@@ -342,7 +344,6 @@ fun VesperFocusApp(
                     onToggleBlockNotifications = viewModel::setBlockNotifications,
                     onToggleDimLockScreen = viewModel::setDimLockScreen,
                     onToggleAutoStartSchedules = viewModel::setAutoStartSchedules,
-                    onToggleStrictLock = viewModel::setStrictLockEnabled,
                     onRequestOverlayPermission = openOverlayPermissionSettings,
                     onRequestAccessibilityGuard = openAccessibilityGuardSettings,
                     onRequestUsageAccess = openUsageAccessGuardSettings,

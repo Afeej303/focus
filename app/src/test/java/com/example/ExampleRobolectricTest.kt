@@ -289,78 +289,30 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun timeLockSetupDialog_whenStrictLockOff_showsPromptAndDefaultsStrictLockToOn() {
-        var activatedStrictLock: Boolean? = null
+    fun timeLockSetupDialog_showsSettingsUnavailableAndQuickSettingsNotice() {
+        var activatedDays: Int? = null
 
         composeRule.setContent {
             VesperFocusTheme {
                 TimeLockSetupDialog(
                     onDismiss = {},
-                    onActivatePassword = { _, _, strict -> activatedStrictLock = strict },
-                    onActivateNoEarlyUnlock = { _, strict -> activatedStrictLock = strict },
+                    onActivatePassword = { days, _ -> activatedDays = days },
+                    onActivateNoEarlyUnlock = { days -> activatedDays = days },
                     isTimeLockActive = false,
-                    isStrictLockCurrentlyEnabled = false,
+                    isAutoTimeEnabled = true,
+                    isAccessibilityServiceRunning = true,
                 )
             }
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("time_lock_setup_strict_lock_prompt").assertIsDisplayed()
-        composeRule.onNodeWithTag("time_lock_setup_strict_lock_toggle").assertIsDisplayed()
-        composeRule.onNodeWithText("best-effort", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_settings_notice").assertIsDisplayed()
+        composeRule.onNodeWithText("Quick Settings", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_strict_lock_toggle").assertDoesNotExist()
 
-        // Activate without toggling Strict Lock -> defaults to ON (true)
         composeRule.onNodeWithTag("time_lock_mode_no_early").performClick()
         composeRule.onNodeWithTag("time_lock_confirm_activate").performClick()
         composeRule.waitForIdle()
-        assertEquals(true, activatedStrictLock)
-    }
-
-    @Test
-    fun timeLockSetupDialog_whenStrictLockOffAndToggledOff_passesStrictLockFalse() {
-        var activatedStrictLock: Boolean? = null
-
-        composeRule.setContent {
-            VesperFocusTheme {
-                TimeLockSetupDialog(
-                    onDismiss = {},
-                    onActivatePassword = { _, _, strict -> activatedStrictLock = strict },
-                    onActivateNoEarlyUnlock = { _, strict -> activatedStrictLock = strict },
-                    isTimeLockActive = false,
-                    isStrictLockCurrentlyEnabled = false,
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("time_lock_setup_strict_lock_toggle").performClick()
-        composeRule.onNodeWithTag("time_lock_mode_no_early").performClick()
-        composeRule.onNodeWithTag("time_lock_confirm_activate").performClick()
-        composeRule.waitForIdle()
-        assertFalse(activatedStrictLock ?: true)
-    }
-
-    @Test
-    fun timeLockSetupDialog_whenStrictLockAlreadyOn_hidesPromptAndKeepsStrictLockOn() {
-        var activatedStrictLock: Boolean? = null
-
-        composeRule.setContent {
-            VesperFocusTheme {
-                TimeLockSetupDialog(
-                    onDismiss = {},
-                    onActivatePassword = { _, _, strict -> activatedStrictLock = strict },
-                    onActivateNoEarlyUnlock = { _, strict -> activatedStrictLock = strict },
-                    isTimeLockActive = false,
-                    isStrictLockCurrentlyEnabled = true,
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("time_lock_setup_strict_lock_prompt").assertDoesNotExist()
-        composeRule.onNodeWithTag("time_lock_mode_no_early").performClick()
-        composeRule.onNodeWithTag("time_lock_confirm_activate").performClick()
-        composeRule.waitForIdle()
-        assertEquals(true, activatedStrictLock)
+        assertEquals(7, activatedDays)
     }
 }

@@ -136,6 +136,7 @@ fun SchedulesAndTimersScreen(
                         promptState = uiState.setupPermissionPrompt,
                         onEnablePermissions = onOpenSettings,
                         onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                        onEnableExactAlarm = onRequestExactAlarmPermission,
                     )
                 }
                 Row(
@@ -213,6 +214,7 @@ fun SchedulesAndTimersScreen(
                             promptState = uiState.setupPermissionPrompt,
                             onEnablePermissions = onOpenSettings,
                             onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                            onEnableExactAlarm = onRequestExactAlarmPermission,
                         )
                     }
                 }

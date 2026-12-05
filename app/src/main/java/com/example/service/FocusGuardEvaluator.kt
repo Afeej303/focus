@@ -119,15 +119,29 @@ object FocusGuardEvaluator {
         "AppDetail",
     )
 
-    private val SETTINGS_AND_RESTRICTED_PACKAGES = KNOWN_SETTINGS_PACKAGES + PACKAGE_INSTALLER_PACKAGES + setOf(
-        "com.android.permissioncontroller",
-        "com.google.android.permissioncontroller",
-        "com.samsung.android.permissioncontroller",
+    /**
+     * OEM device-care, security-center, and permission-manager packages that can force-stop,
+     * disable services, or uninstall apps. Blocked during active focus sessions and whenever
+     * a Time Lock is active.
+     */
+    val OEM_RESTRICTED_SYSTEM_PACKAGES: Set<String> = setOf(
         "com.miui.securitycenter",
         "com.coloros.safecenter",
         "com.oplus.safecenter",
+        "com.samsung.android.lool",
+        "com.iqoo.secure",
         "com.vivo.permissionmanager",
+        "com.huawei.systemmanager",
     )
+
+    private val SETTINGS_AND_RESTRICTED_PACKAGES = KNOWN_SETTINGS_PACKAGES +
+        PACKAGE_INSTALLER_PACKAGES +
+        OEM_RESTRICTED_SYSTEM_PACKAGES +
+        setOf(
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.samsung.android.permissioncontroller",
+        )
 
     /**
      * Exact match for legitimate Android Settings packages allowed in the fail-closed
@@ -141,7 +155,7 @@ object FocusGuardEvaluator {
     }
 
     /**
-     * Blocking-side Settings matcher used for Time Lock class-name filtering, Strict Lock,
+     * Blocking-side Settings matcher used for Time Lock package-level Settings blocking
      * and debug-only SettingsClassRecorder logging.
      */
     fun isSettingsPackageForBlocking(
@@ -153,7 +167,11 @@ object FocusGuardEvaluator {
     }
 
     fun isPackageInstallerPackage(packageName: String): Boolean {
-        return packageName in PACKAGE_INSTALLER_PACKAGES
+        return packageName.lowercase(Locale.US) in PACKAGE_INSTALLER_PACKAGES
+    }
+
+    fun isOemRestrictedSystemPackage(packageName: String): Boolean {
+        return packageName.lowercase(Locale.US) in OEM_RESTRICTED_SYSTEM_PACKAGES
     }
 
     fun isTimeLockBlockedSettingsClass(className: String?): Boolean {
@@ -164,8 +182,9 @@ object FocusGuardEvaluator {
     }
 
     /**
-     * Blocking-side matcher for Settings, PermissionController, and PackageInstaller.
-     * Intentionally keeps suffix matching on the blocking side to catch OEM variants and spoofed names.
+     * Blocking-side matcher for Settings, PermissionController, PackageInstaller, and
+     * OEM security/device-care packages. Intentionally keeps suffix matching on the
+     * blocking side to catch OEM variants and spoofed names.
      */
     fun isSettingsOrRestrictedSystemPackage(
         packageName: String,
@@ -199,17 +218,19 @@ object FocusGuardEvaluator {
      *
      * 1. **Time Lock anti-tamper protection (when [isTimeLockActive] is `true`)**:
      *    - Always blocks [PACKAGE_INSTALLER_PACKAGES] (including uninstall dialogs).
-     *    - For Settings packages, blocks windows whose [className] contains any entry in
-     *      [TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS].
-     *    - When [strictLockEnabled] is also `true` (and auto-time isn't in fail-closed recovery),
-     *      blocks the entire Settings package even outside focus windows.
+     *    - Always blocks the entire Settings package ([isSettingsPackageForBlocking]), even
+     *      outside focus windows and even if [autoTimeEnabled] is `false`.
+     *    - Always blocks [OEM_RESTRICTED_SYSTEM_PACKAGES] (Samsung Device Care, iQOO/Vivo,
+     *      Huawei, MIUI, ColorOS/Oplus security managers).
+     *    - Keeps [TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS] class-name token matching as an
+     *      extra layer (for non-SystemUI packages).
      *    - When [isTimeLockActive] is `false`, none of these checks apply.
      * 2. **Fail-closed on AUTO_TIME (only when NO focus window is active)**: if [autoTimeEnabled]
      *    is `false` and [isFocusActive] is `false`, block EVERY package except exact known/resolved
      *    Settings packages, SystemUI, dialer/emergency packages, and [ownPackageName].
      * 3. **Per-app rules** ([appRulesByPackage], gated by [appBlockingEnabled]).
      * 4. **Active focus window**: whenever [isFocusActive] is `true`, ALWAYS enforce Settings,
-     *    PermissionController, PackageInstaller, and non-allowlisted app blocking.
+     *    PermissionController, PackageInstaller, OEM restricted packages, and non-allowlisted app blocking.
      */
     fun evaluatePackageBlock(
         packageName: String?,
@@ -225,7 +246,6 @@ object FocusGuardEvaluator {
         usedTodayMillisProvider: (String) -> Long = { 0L },
         className: String? = null,
         isTimeLockActive: Boolean = false,
-        strictLockEnabled: Boolean = false,
     ): BlockDecision {
         if (packageName.isNullOrBlank()) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
@@ -236,7 +256,9 @@ object FocusGuardEvaluator {
 
         val isSettingsBlocking = isSettingsPackageForBlocking(packageName, resolvedSettingsPackages)
 
-        // 1a. While a Time Lock is active, always block package installers and sensitive Settings screens
+        // 1. While a Time Lock is active, always block package installers, the entire Settings
+        // package (even outside focus windows and even if AUTO_TIME is off), OEM restricted
+        // system packages, and (as an extra layer) sensitive class-name tokens.
         if (isTimeLockActive) {
             if (isPackageInstallerPackage(packageName)) {
                 return BlockDecision(
@@ -245,7 +267,23 @@ object FocusGuardEvaluator {
                     blockedPackageName = packageName,
                 )
             }
-            if (isSettingsBlocking && isTimeLockBlockedSettingsClass(className)) {
+            if (isSettingsBlocking) {
+                return BlockDecision(
+                    shouldBlock = true,
+                    reason = BlockReason.TIME_LOCK_PROTECTED,
+                    blockedPackageName = packageName,
+                )
+            }
+            if (isOemRestrictedSystemPackage(packageName)) {
+                return BlockDecision(
+                    shouldBlock = true,
+                    reason = BlockReason.TIME_LOCK_PROTECTED,
+                    blockedPackageName = packageName,
+                )
+            }
+            if (packageName !in ALWAYS_ALLOWED_SYSTEM_PACKAGES &&
+                isTimeLockBlockedSettingsClass(className)
+            ) {
                 return BlockDecision(
                     shouldBlock = true,
                     reason = BlockReason.TIME_LOCK_PROTECTED,
@@ -272,16 +310,6 @@ object FocusGuardEvaluator {
                     blockedPackageName = packageName,
                 )
             }
-        }
-
-        // 1b. Opt-in Strict Lock: while a Time Lock is active, deny the whole Settings package
-        // even outside focus windows.
-        if (isTimeLockActive && strictLockEnabled && isSettingsBlocking) {
-            return BlockDecision(
-                shouldBlock = true,
-                reason = BlockReason.TIME_LOCK_PROTECTED,
-                blockedPackageName = packageName,
-            )
         }
 
         // 3. Per-app rules (BLOCKED or DAILY_LIMIT reached), gated by App blocking master switch
@@ -361,7 +389,6 @@ object FocusGuardEvaluator {
         usedTodayMillisProvider: (String) -> Long = { 0L },
         className: String? = null,
         isTimeLockActive: Boolean = false,
-        strictLockEnabled: Boolean = false,
     ): Boolean = evaluatePackageBlock(
         packageName = packageName,
         ownPackageName = ownPackageName,
@@ -376,7 +403,6 @@ object FocusGuardEvaluator {
         usedTodayMillisProvider = usedTodayMillisProvider,
         className = className,
         isTimeLockActive = isTimeLockActive,
-        strictLockEnabled = strictLockEnabled,
     ).shouldBlock
 
     /**

@@ -223,6 +223,9 @@
     <string name="time_lock_locked_out_error">Too many wrong attempts. Try again in %1$s.</string>
     <string name="time_lock_lockout_triggered_error">Wrong password. Unlock locked out for %1$s.</string>
     <string name="time_lock_wrong_password_attempts_left">Wrong password. %1$d attempt(s) left before 1h lockout.</string>
+    <string name="time_lock_prereq_both_missing">Turn on Automatic date &amp; time and start Accessibility Guard in Android Settings before creating a Time Lock.</string>
+    <string name="time_lock_prereq_auto_time_off">Turn on Automatic date &amp; time in Android Settings before creating a Time Lock.</string>
+    <string name="time_lock_prereq_accessibility_off">Start Accessibility Guard in Android Accessibility Settings before creating a Time Lock.</string>
 
     <!-- App Rule Block Screen (no extend or snooze) -->
     <string name="app_block_blocked_badge">App blocked</string>
@@ -276,9 +279,9 @@
     <string name="settings_preferences_section">Focus preferences</string>
 
     <!-- Exact Alarms, One-Time Schedules, Custom Duration & Apps UX -->
-    <string name="rules_exact_alarm_title">Alarms &amp; reminders</string>
-    <string name="rules_exact_alarm_granted">Schedules open the focus overlay automatically on time</string>
-    <string name="rules_exact_alarm_needed">Allow exact alarms so schedules open the overlay automatically at start time</string>
+    <string name="rules_exact_alarm_title">Alarms &amp; reminders (Recommended)</string>
+    <string name="rules_exact_alarm_granted">Enabled · Ends the lock on time</string>
+    <string name="rules_exact_alarm_needed">Recommended — ends the lock on time</string>
     <string name="schedule_once_label">Once (no repeat)</string>
     <string name="modal_repeat_clear_once">Clear (Once)</string>
     <string name="modal_duration_range_hint">1–1440 min</string>
@@ -303,11 +306,9 @@
     <string name="settings_uninstall_protection_locked_notice">Uninstall protection cannot be disabled while Time Lock is active (%1$s remaining).</string>
     <string name="settings_uninstall_protection_disable_dialog_title">Disable uninstall protection</string>
     <string name="settings_uninstall_protection_disable_dialog_body">Time Lock is active (%1$s remaining). Enter your Time Lock password to disable uninstall protection.</string>
-    <string name="settings_strict_lock_title">Strict lock</string>
-    <string name="settings_strict_lock_desc">Block all of Android Settings while a Time Lock is active, even outside focus windows</string>
-    <string name="time_lock_setup_strict_lock_title">Strict lock (Recommended)</string>
-    <string name="time_lock_setup_strict_lock_note">Class-name blocking of Settings pages is best-effort and varies by device. Turn on Strict lock to block all of Settings while Time Lock is active.</string>
-    <string name="time_lock_protected_kickback_notice">Protected by Time Lock (%1$s remaining). Uninstall and lock-bypass settings are locked.</string>
+    <string name="time_lock_setup_settings_notice_title">Settings unavailable while locked</string>
+    <string name="time_lock_setup_settings_notice_body">Android Settings will be unavailable until the Time Lock expires (or is unlocked). Quick Settings still works for Wi-Fi, Bluetooth, brightness, and volume.</string>
+    <string name="time_lock_protected_kickback_notice">Protected by Time Lock (%1$s remaining). Settings and uninstall actions are locked.</string>
 
     <!-- Cross-Screen Setup Permissions Prompt -->
     <string name="permissions_prompt_title">Enable required permissions</string>
@@ -319,7 +320,10 @@
     <string name="permissions_short_exact_alarm">Alarms &amp; reminders</string>
     <string name="permissions_short_auto_time">Auto Date &amp; Time</string>
     <string name="uninstall_protection_prompt_title">Enable uninstall protection</string>
-    <string name="uninstall_protection_prompt_desc">All other permissions are enabled. Turn on Uninstall protection so Vesper Focus cannot be uninstalled while locked.</string>
+    <string name="uninstall_protection_prompt_desc">All required permissions are enabled. Turn on Uninstall protection so Vesper Focus cannot be uninstalled while locked.</string>
+    <string name="permissions_recommended_exact_alarm_note">Recommended: Alarms &amp; reminders (ends the lock on time)</string>
+    <string name="permissions_recommended_exact_alarm_title">Alarms &amp; reminders (Recommended)</string>
+    <string name="permissions_recommended_exact_alarm_desc">Ends the lock on time</string>
 </resources>
 
 

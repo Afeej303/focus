@@ -24,6 +24,7 @@ import com.example.service.AdminReceiver
 import com.example.service.AppBlockNotice
 import com.example.service.AppRulePolicyEngine
 import com.example.service.EarlyUnlockResult
+import com.example.service.FocusGuardAccessibilityService
 import com.example.service.FocusGuardEvaluator
 import com.example.service.FocusScheduleScheduler
 import com.example.service.FocusSessionController
@@ -32,7 +33,9 @@ import com.example.service.InstalledLauncherApp
 import com.example.service.InstalledLauncherAppsLoader
 import com.example.service.PrayerConfigMutation
 import com.example.service.RemoveAdminDecision
+import com.example.service.TimeLockActivationResult
 import com.example.service.TimeLockEngine
+import com.example.service.TimeLockPrerequisiteFailure
 import com.example.service.TimeLockState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,8 +60,8 @@ enum class AmbientTrack(val id: String) {
 
 data class ActiveTimerState(
     val sessionTitle: String = "Deep Work",
-    val remainingSeconds: Int = 60,
-    val maxSeconds: Int = 60,
+    val remainingSeconds: Int = 45 * 60,
+    val maxSeconds: Int = 45 * 60,
     val isActive: Boolean = false,
     val untilLabel: String = "Until 09:00 AM",
 ) {
@@ -86,20 +89,23 @@ sealed class SetupPermissionPromptState {
         val missingOverlay: Boolean,
         val missingAccessibility: Boolean,
         val missingUsageAccess: Boolean,
-        val missingExactAlarm: Boolean,
         val missingAutoTime: Boolean,
+        val exactAlarmRecommended: Boolean = false,
     ) : SetupPermissionPromptState() {
         val missingCount: Int
             get() = listOf(
                 missingOverlay,
                 missingAccessibility,
                 missingUsageAccess,
-                missingExactAlarm,
                 missingAutoTime,
             ).count { it }
     }
 
-    data object EnableUninstallProtection : SetupPermissionPromptState()
+    data class EnableUninstallProtection(
+        val exactAlarmRecommended: Boolean = false,
+    ) : SetupPermissionPromptState()
+
+    data object RecommendedExactAlarm : SetupPermissionPromptState()
 }
 
 fun evaluateSetupPermissionPrompt(
@@ -113,17 +119,20 @@ fun evaluateSetupPermissionPrompt(
     val allCorePermissionsEnabled = hasOverlayPermission &&
         hasAccessibilityGuard &&
         hasUsageAccessPermission &&
-        hasExactAlarmPermission &&
         hasAutoTimeEnabled
+    val exactAlarmRecommended = !hasExactAlarmPermission
     return when {
         !allCorePermissionsEnabled -> SetupPermissionPromptState.MissingPermissions(
             missingOverlay = !hasOverlayPermission,
             missingAccessibility = !hasAccessibilityGuard,
             missingUsageAccess = !hasUsageAccessPermission,
-            missingExactAlarm = !hasExactAlarmPermission,
             missingAutoTime = !hasAutoTimeEnabled,
+            exactAlarmRecommended = exactAlarmRecommended,
         )
-        !isDeviceAdminActive -> SetupPermissionPromptState.EnableUninstallProtection
+        !isDeviceAdminActive -> SetupPermissionPromptState.EnableUninstallProtection(
+            exactAlarmRecommended = exactAlarmRecommended,
+        )
+        exactAlarmRecommended -> SetupPermissionPromptState.RecommendedExactAlarm
         else -> SetupPermissionPromptState.AllEnabled
     }
 }
@@ -150,6 +159,7 @@ data class VesperUiState(
     val activeAmbientTrack: AmbientTrack = AmbientTrack.NONE,
     val hasOverlayPermission: Boolean = false,
     val hasAccessibilityGuard: Boolean = false,
+    val isAccessibilityServiceRunning: Boolean = false,
     val hasUsageAccessPermission: Boolean = false,
     val hasAutoTimeEnabled: Boolean = true,
     val hasExactAlarmPermission: Boolean = true,
@@ -241,6 +251,8 @@ class VesperViewModel(
         state.copy(hasOverlayPermission = granted)
     }.combine(FocusSessionController.accessibilityGuardEnabled) { state, enabled ->
         state.copy(hasAccessibilityGuard = enabled)
+    }.combine(FocusSessionController.accessibilityServiceRunning) { state, running ->
+        state.copy(isAccessibilityServiceRunning = running)
     }.combine(FocusSessionController.usageAccessGranted) { state, granted ->
         state.copy(hasUsageAccessPermission = granted)
     }.combine(FocusSessionController.autoTimeEnabled) { state, autoTime ->
@@ -333,34 +345,53 @@ class VesperViewModel(
         _adminDisableFeedback.value = null
     }
 
+    private fun postTimeLockPrerequisiteNotice(failure: TimeLockPrerequisiteFailure) {
+        val messageRes = when (failure) {
+            TimeLockPrerequisiteFailure.BOTH_MISSING -> R.string.time_lock_prereq_both_missing
+            TimeLockPrerequisiteFailure.AUTO_TIME_OFF -> R.string.time_lock_prereq_auto_time_off
+            TimeLockPrerequisiteFailure.ACCESSIBILITY_NOT_RUNNING -> R.string.time_lock_prereq_accessibility_off
+        }
+        _timeLockNotice.value = appContext.getString(messageRes)
+    }
+
     fun activateNoEarlyUnlockTimeLock(
         durationDays: Int,
-        enableStrictLock: Boolean = TimeLockEngine.DEFAULT_STRICT_LOCK_ON_SETUP,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val effectiveNow = FocusSessionController.getEffectiveNowMillis(appContext)
             _effectiveNowMillis.value = effectiveNow
             val current = repository.timeLockState.first()
-            val next = TimeLockEngine.tryActivateNoEarlyUnlockLock(current, durationDays, effectiveNow)
-            if (next == null) {
-                postTimeLockBlockedNotice(current, effectiveNow)
-                return@launch
+            val autoTimeEnabled = FocusGuardEvaluator.isAutoTimeEnabled(appContext)
+            val accessibilityRunning = FocusGuardAccessibilityService.isRunning
+            when (
+                val result = TimeLockEngine.evaluateNoEarlyUnlockActivation(
+                    current = current,
+                    durationDays = durationDays,
+                    effectiveNowMillis = effectiveNow,
+                    autoTimeEnabled = autoTimeEnabled,
+                    accessibilityRunning = accessibilityRunning,
+                )
+            ) {
+                is TimeLockActivationResult.AlreadyActive -> {
+                    postTimeLockBlockedNotice(current, effectiveNow)
+                }
+                is TimeLockActivationResult.PrerequisitesNotMet -> {
+                    FocusSessionController.refreshGuardPermissions(appContext)
+                    postTimeLockPrerequisiteNotice(result.failure)
+                }
+                is TimeLockActivationResult.Activated -> {
+                    FocusSessionController.updateTimeLockStateCache(appContext, result.state)
+                    repository.saveTimeLockState(result.state)
+                    _timeLockNotice.value = null
+                    _timeLockUnlockFeedback.value = null
+                }
             }
-            if (enableStrictLock) {
-                FocusSessionController.setStrictLockEnabledCache(appContext, true)
-                repository.setStrictLockEnabled(true)
-            }
-            FocusSessionController.updateTimeLockStateCache(appContext, next)
-            repository.saveTimeLockState(next)
-            _timeLockNotice.value = null
-            _timeLockUnlockFeedback.value = null
         }
     }
 
     fun activatePasswordTimeLock(
         durationDays: Int,
         password: String,
-        enableStrictLock: Boolean = TimeLockEngine.DEFAULT_STRICT_LOCK_ON_SETUP,
     ) {
         viewModelScope.launch {
             val effectiveNow = withContext(Dispatchers.IO) {
@@ -372,28 +403,48 @@ class VesperViewModel(
                 postTimeLockBlockedNotice(current, effectiveNow)
                 return@launch
             }
+            val autoTimeEnabled = withContext(Dispatchers.IO) {
+                FocusGuardEvaluator.isAutoTimeEnabled(appContext)
+            }
+            val accessibilityRunning = FocusGuardAccessibilityService.isRunning
+            val prereqFailure = TimeLockEngine.checkActivationPrerequisites(
+                autoTimeEnabled = autoTimeEnabled,
+                accessibilityRunning = accessibilityRunning,
+            )
+            if (prereqFailure != null) {
+                withContext(Dispatchers.IO) {
+                    FocusSessionController.refreshGuardPermissions(appContext)
+                }
+                postTimeLockPrerequisiteNotice(prereqFailure)
+                return@launch
+            }
             if (password.length < TimeLockEngine.MIN_PASSWORD_LENGTH) return@launch
-            val next = withContext(Dispatchers.Default) {
-                TimeLockEngine.tryActivatePasswordLock(
+            val result = withContext(Dispatchers.Default) {
+                TimeLockEngine.evaluatePasswordActivation(
                     current = current,
                     durationDays = durationDays,
                     password = password,
                     effectiveNowMillis = effectiveNow,
+                    autoTimeEnabled = autoTimeEnabled,
+                    accessibilityRunning = accessibilityRunning,
                 )
-            } ?: run {
-                postTimeLockBlockedNotice(current, effectiveNow)
-                return@launch
             }
-            withContext(Dispatchers.IO) {
-                if (enableStrictLock) {
-                    FocusSessionController.setStrictLockEnabledCache(appContext, true)
-                    repository.setStrictLockEnabled(true)
+            when (result) {
+                is TimeLockActivationResult.AlreadyActive -> {
+                    postTimeLockBlockedNotice(current, effectiveNow)
                 }
-                FocusSessionController.updateTimeLockStateCache(appContext, next)
-                repository.saveTimeLockState(next)
+                is TimeLockActivationResult.PrerequisitesNotMet -> {
+                    postTimeLockPrerequisiteNotice(result.failure)
+                }
+                is TimeLockActivationResult.Activated -> {
+                    withContext(Dispatchers.IO) {
+                        FocusSessionController.updateTimeLockStateCache(appContext, result.state)
+                        repository.saveTimeLockState(result.state)
+                    }
+                    _timeLockNotice.value = null
+                    _timeLockUnlockFeedback.value = null
+                }
             }
-            _timeLockNotice.value = null
-            _timeLockUnlockFeedback.value = null
         }
     }
 
@@ -959,19 +1010,6 @@ class VesperViewModel(
             if (checkBlockedByTimeLock(isLoosening = !enabled)) return@launch
             FocusSessionController.setAppBlockingEnabledCache(appContext, enabled)
             repository.setAppBlockingEnabled(enabled)
-        }
-    }
-
-    fun setStrictLockEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            val currentPrefs = repository.preferences.first()
-            val isLoosening = TimeLockEngine.isStrictLockToggleLoosening(
-                currentlyEnabled = currentPrefs.strictLockEnabled,
-                nextEnabled = enabled,
-            )
-            if (checkBlockedByTimeLock(isLoosening)) return@launch
-            FocusSessionController.setStrictLockEnabledCache(appContext, enabled)
-            repository.setStrictLockEnabled(enabled)
         }
     }
 

@@ -10,10 +10,11 @@ import com.example.BuildConfig
 /**
  * Least-privilege AccessibilityService that observes ONLY window state changes
  * (`TYPE_WINDOW_STATE_CHANGED`, `canRetrieveWindowContent="false"`) and inspects ONLY
- * `event.packageName` and `event.className` — never screen content or notification shade.
+ * `event.packageName` and `event.className` (plus `event.text` in debug-only logging) —
+ * never reading screen hierarchy or notification shade.
  *
  * Enforces:
- * - Time Lock anti-tamper blocking (package installers, sensitive Settings classes, Strict Lock)
+ * - Time Lock anti-tamper blocking (package installers, Settings packages, OEM restricted packages, class-name layer)
  * - Fail-closed restriction when Automatic Date & Time (`Settings.Global.AUTO_TIME`) is off
  * - Active focus session allowlist enforcement (statelessly checked via [FocusSessionController.isFocusActiveNow])
  * - Per-app BLOCKED and DAILY_LIMIT rules (with single-shot delayed limit check, zero polling)
@@ -43,9 +44,12 @@ class FocusGuardAccessibilityService : AccessibilityService() {
                 resolvedSettingsPackages = FocusSessionController.getResolvedSettingsPackages(),
             )
         ) {
+            val eventText = event.text
+                ?.joinToString(separator = " | ") { it?.toString().orEmpty() }
+                .orEmpty()
             Log.d(
                 SETTINGS_CLASS_RECORDER_TAG,
-                "package=$packageName className=${className ?: "<null>"}",
+                "package=$packageName className=${className ?: "<null>"} text=[$eventText]",
             )
         }
 

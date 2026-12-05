@@ -105,6 +105,7 @@ fun AppRulesScreen(
     onDismissTimeLockNotice: () -> Unit,
     onRequestUsageAccess: () -> Unit = {},
     onRequestAccessibilityGuard: () -> Unit = {},
+    onRequestExactAlarmPermission: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onRequestEnableDeviceAdmin: () -> Unit = {},
     onBack: (() -> Unit)? = null,
@@ -240,6 +241,7 @@ fun AppRulesScreen(
                         promptState = uiState.setupPermissionPrompt,
                         onEnablePermissions = onOpenSettings,
                         onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                        onEnableExactAlarm = onRequestExactAlarmPermission,
                     )
                 }
             }
