@@ -19,9 +19,9 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.example.AppLog
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AllowedAppRuleEntity
@@ -384,10 +384,9 @@ object FocusSessionController {
         }
 
         if (evaluation.clock.tampered) {
-            Log.w(
-                TAG,
-                "Clock tampering detected; ignoring device wall clock and enforcing monotonic anchor time.",
-            )
+            AppLog.w(TAG) {
+                "Clock tampering detected; ignoring device wall clock and enforcing monotonic anchor time."
+            }
         }
 
         // Always keep the persisted monotonic clock anchor alive — refresh on every untampered

@@ -12,8 +12,8 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
-import android.util.Log
 import android.view.Gravity
+import com.example.AppLog
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -534,7 +534,7 @@ class FocusOverlayService : Service() {
                 ContextCompat.startForegroundService(context, intent)
                 true
             }.onFailure { error ->
-                Log.w(TAG, "Unable to start FocusOverlayService from current state: ${error.message}")
+                AppLog.w(TAG) { "Unable to start FocusOverlayService from current state: ${error.message}" }
             }.getOrDefault(false)
         }
 

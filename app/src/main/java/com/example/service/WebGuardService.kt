@@ -11,11 +11,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
-import com.example.BuildConfig
+import com.example.AppLog
 
 /**
  * Second, opt-in AccessibilityService that reads ONLY the browser address bar to enforce
@@ -144,9 +143,7 @@ class WebGuardService : AccessibilityService() {
         }
         lastKickbackElapsedMs = now
 
-        if (BuildConfig.DEBUG) {
-            Log.d(TAG, "Blocked domain: ${decision.blockedSite.orEmpty()}")
-        }
+        AppLog.d(TAG) { "Blocked domain: ${decision.blockedSite.orEmpty()}" }
 
         performGlobalAction(GLOBAL_ACTION_HOME)
         FocusSessionController.enforceBlockDecision(applicationContext, decision)

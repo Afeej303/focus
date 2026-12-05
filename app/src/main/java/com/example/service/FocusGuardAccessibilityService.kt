@@ -3,8 +3,8 @@ package com.example.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.os.SystemClock
-import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import com.example.AppLog
 import com.example.BuildConfig
 
 /**
@@ -44,13 +44,12 @@ class FocusGuardAccessibilityService : AccessibilityService() {
                 resolvedSettingsPackages = FocusSessionController.getResolvedSettingsPackages(),
             )
         ) {
-            val eventText = event.text
-                ?.joinToString(separator = " | ") { it?.toString().orEmpty() }
-                .orEmpty()
-            Log.d(
-                SETTINGS_CLASS_RECORDER_TAG,
-                "package=$packageName className=${className ?: "<null>"} text=[$eventText]",
-            )
+            AppLog.d(SETTINGS_CLASS_RECORDER_TAG) {
+                val eventText = event.text
+                    ?.joinToString(separator = " | ") { it?.toString().orEmpty() }
+                    .orEmpty()
+                "package=$packageName className=${className ?: "<null>"} text=[$eventText]"
+            }
         }
 
         val decision = FocusSessionController.onAccessibilityWindowStateChanged(

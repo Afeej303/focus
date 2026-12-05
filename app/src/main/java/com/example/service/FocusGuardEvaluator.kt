@@ -12,8 +12,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
-import android.util.Log
 import android.view.inputmethod.InputMethodManager
+import com.example.AppLog
 import com.example.data.AllowedAppRuleEntity
 import com.example.data.AppRule
 import com.example.data.AppRuleMode
@@ -558,12 +558,9 @@ object FocusGuardEvaluator {
             resolvedSettingsPackages = resolvedSettings,
         )
 
-        val combinedDebugSet = (ALWAYS_ALLOWED_SYSTEM_PACKAGES + finalPackages).sorted()
-        runCatching {
-            Log.d(
-                TAG,
-                "Resolved allowed packages (external=${finalPackages.sorted()}, total=${combinedDebugSet.size}): $combinedDebugSet",
-            )
+        AppLog.d(TAG) {
+            val combinedDebugSet = (ALWAYS_ALLOWED_SYSTEM_PACKAGES + finalPackages).sorted()
+            "Resolved allowed packages (external=${finalPackages.sorted()}, total=${combinedDebugSet.size}): $combinedDebugSet"
         }
         return finalPackages
     }
