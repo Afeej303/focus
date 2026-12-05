@@ -67,10 +67,12 @@ import com.example.ui.components.AddCustomAllowedAppButton
 import com.example.ui.components.CustomAllowedAppManagementRow
 import com.example.ui.components.CustomAllowedAppPickerDialog
 import com.example.ui.components.NeuDepth
+import com.example.ui.components.SetupPermissionsBanner
 import com.example.ui.components.TimeLockNoticeBanner
 import com.example.ui.components.VesperToggleSwitch
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
+import com.example.ui.state.SetupPermissionPromptState
 import com.example.ui.state.VesperUiState
 import com.example.ui.theme.VesperError
 import com.example.ui.theme.VesperOnPrimary
@@ -98,10 +100,13 @@ fun AppRulesScreen(
     onToggleAppPermitted: (AllowedAppRuleEntity) -> Unit = {},
     onCycleAppMode: (AllowedAppRuleEntity) -> Unit = {},
     onAddCustomAllowedApp: (String, String) -> Unit = { _, _ -> },
+    onAddCustomAllowedApps: (List<Pair<String, String>>) -> Unit = {},
     onRemoveCustomAllowedApp: (String) -> Unit = {},
     onDismissTimeLockNotice: () -> Unit,
-    onRequestUsageAccess: () -> Unit,
-    onRequestAccessibilityGuard: () -> Unit,
+    onRequestUsageAccess: () -> Unit = {},
+    onRequestAccessibilityGuard: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onRequestEnableDeviceAdmin: () -> Unit = {},
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -229,6 +234,16 @@ fun AppRulesScreen(
                 }
             }
 
+            if (uiState.setupPermissionPrompt != SetupPermissionPromptState.AllEnabled) {
+                item(key = "app_rules_permissions_prompt") {
+                    SetupPermissionsBanner(
+                        promptState = uiState.setupPermissionPrompt,
+                        onEnablePermissions = onOpenSettings,
+                        onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                    )
+                }
+            }
+
             item(key = "app_blocking_master_switch") {
                 Row(
                     modifier = Modifier
@@ -278,31 +293,6 @@ fun AppRulesScreen(
                         onCheckedChange = { onToggleAppBlocking(!uiState.preferences.appBlockingEnabled) },
                         modifier = Modifier.testTag("app_blocking_master_toggle"),
                     )
-                }
-            }
-
-            if (!uiState.hasUsageAccessPermission || !uiState.hasAccessibilityGuard) {
-                item(key = "app_rules_permission_banners") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (!uiState.hasUsageAccessPermission) {
-                            CompactPermissionBanner(
-                                title = stringResource(R.string.rules_usage_access_title),
-                                subtitle = stringResource(R.string.app_rules_usage_access_note),
-                                ctaLabel = stringResource(R.string.rules_guard_enable_cta),
-                                onClick = onRequestUsageAccess,
-                                testTag = "app_rules_usage_access_cta",
-                            )
-                        }
-                        if (!uiState.hasAccessibilityGuard) {
-                            CompactPermissionBanner(
-                                title = stringResource(R.string.rules_accessibility_guard_title),
-                                subtitle = stringResource(R.string.app_rules_accessibility_note),
-                                ctaLabel = stringResource(R.string.rules_guard_enable_cta),
-                                onClick = onRequestAccessibilityGuard,
-                                testTag = "app_rules_accessibility_cta",
-                            )
-                        }
-                    }
                 }
             }
 
@@ -597,69 +587,16 @@ fun AppRulesScreen(
             packageRulesByPackage = rulesByPackage,
             appBlockingEnabled = uiState.preferences.appBlockingEnabled,
             isTimeLockActive = uiState.isTimeLockActive,
-            onConfirmAdd = { app -> onAddCustomAllowedApp(app.packageName, app.appName) },
+            onConfirmAddMultiple = { apps ->
+                if (apps.size == 1) {
+                    val only = apps.first()
+                    onAddCustomAllowedApp(only.packageName, only.appName)
+                } else if (apps.isNotEmpty()) {
+                    onAddCustomAllowedApps(apps.map { it.packageName to it.appName })
+                }
+            },
             onDismiss = { showCustomAppPicker = false },
         )
-    }
-}
-
-@Composable
-private fun CompactPermissionBanner(
-    title: String,
-    subtitle: String,
-    ctaLabel: String,
-    onClick: () -> Unit,
-    testTag: String,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .neuRaised(
-                cornerRadius = 18.dp,
-                backgroundColor = VesperSurfaceContainer,
-                depth = NeuDepth.RaisedSmall,
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = VesperOnSurface,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnSurfaceVariant,
-            )
-        }
-        Box(
-            modifier = Modifier
-                .testTag(testTag)
-                .minimumInteractiveComponentSize()
-                .neuRaised(
-                    cornerRadius = 999.dp,
-                    backgroundColor = VesperPrimary,
-                    depth = NeuDepth.RaisedSmall,
-                )
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = ctaLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnPrimary,
-            )
-        }
     }
 }
 

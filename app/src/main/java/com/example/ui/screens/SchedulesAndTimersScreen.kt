@@ -50,11 +50,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -64,10 +67,12 @@ import com.example.ui.components.NeuDepth
 import com.example.ui.components.PrayerFocusCallbacks
 import com.example.ui.components.PrayerFocusCard
 import com.example.ui.components.PrayerSettingsModal
+import com.example.ui.components.SetupPermissionsBanner
 import com.example.ui.components.TimeLockNoticeBanner
 import com.example.ui.components.VesperToggleSwitch
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
+import com.example.ui.state.SetupPermissionPromptState
 import com.example.ui.state.VesperUiState
 import com.example.ui.theme.VesperError
 import com.example.ui.theme.VesperOnPrimary
@@ -91,6 +96,8 @@ fun SchedulesAndTimersScreen(
     onStartSchedule: (FocusScheduleEntity) -> Unit,
     onDismissTimeLockNotice: () -> Unit = {},
     onRequestExactAlarmPermission: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onRequestEnableDeviceAdmin: () -> Unit = {},
     prayerCallbacks: PrayerFocusCallbacks = PrayerFocusCallbacks(),
     modifier: Modifier = Modifier,
 ) {
@@ -124,8 +131,12 @@ fun SchedulesAndTimersScreen(
                         onDismiss = onDismissTimeLockNotice,
                     )
                 }
-                if (!uiState.hasExactAlarmPermission) {
-                    ExactAlarmBanner(onEnableClick = onRequestExactAlarmPermission)
+                if (uiState.setupPermissionPrompt != SetupPermissionPromptState.AllEnabled) {
+                    SetupPermissionsBanner(
+                        promptState = uiState.setupPermissionPrompt,
+                        onEnablePermissions = onOpenSettings,
+                        onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -196,9 +207,13 @@ fun SchedulesAndTimersScreen(
                     }
                 }
 
-                if (!uiState.hasExactAlarmPermission) {
-                    item(key = "plan_exact_alarm_banner") {
-                        ExactAlarmBanner(onEnableClick = onRequestExactAlarmPermission)
+                if (uiState.setupPermissionPrompt != SetupPermissionPromptState.AllEnabled) {
+                    item(key = "plan_permissions_prompt") {
+                        SetupPermissionsBanner(
+                            promptState = uiState.setupPermissionPrompt,
+                            onEnablePermissions = onOpenSettings,
+                            onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                        )
                     }
                 }
 
@@ -484,63 +499,6 @@ private fun EmptySchedulesCard() {
     }
 }
 
-@Composable
-private fun ExactAlarmBanner(
-    onEnableClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("plan_exact_alarm_banner")
-            .neuRaised(
-                cornerRadius = 20.dp,
-                backgroundColor = VesperSurfaceContainer,
-                depth = NeuDepth.RaisedSmall,
-            )
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.rules_exact_alarm_title),
-                style = MaterialTheme.typography.bodyMedium,
-                color = VesperOnSurface,
-            )
-            Text(
-                text = stringResource(R.string.rules_exact_alarm_needed),
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnSurfaceVariant,
-            )
-        }
-        Box(
-            modifier = Modifier
-                .testTag("plan_enable_exact_alarm_button")
-                .minimumInteractiveComponentSize()
-                .neuRaised(
-                    cornerRadius = 999.dp,
-                    backgroundColor = VesperPrimary,
-                    depth = NeuDepth.RaisedSmall,
-                )
-                .clip(CircleShape)
-                .clickable(onClick = onEnableClick)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.rules_guard_enable_cta),
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnPrimary,
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleEditorModal(
@@ -556,19 +514,26 @@ private fun ScheduleEditorModal(
     val initialHour12 = if (initialHour24 % 12 == 0) 12 else initialHour24 % 12
 
     var label by remember(existing) { mutableStateOf(existing?.label ?: defaultLabel) }
-    var hour12Text by remember(existing) { mutableStateOf("%02d".format(initialHour12)) }
-    var minuteText by remember(existing) { mutableStateOf("%02d".format(initialMinute)) }
+    var hour12Field by remember(existing) {
+        val text = "%02d".format(initialHour12)
+        mutableStateOf(TextFieldValue(text = text, selection = TextRange(text.length)))
+    }
+    var minuteField by remember(existing) {
+        val text = "%02d".format(initialMinute)
+        mutableStateOf(TextFieldValue(text = text, selection = TextRange(text.length)))
+    }
     var isPm by remember(existing) { mutableStateOf(initialHour24 >= 12) }
-    var durationText by remember(existing) {
-        mutableStateOf((existing?.durationMinutes ?: 45).toString())
+    var durationField by remember(existing) {
+        val text = (existing?.durationMinutes ?: 45).toString()
+        mutableStateOf(TextFieldValue(text = text, selection = TextRange(text.length)))
     }
     // New schedules default to no repeat (one-time) so they run once and do not repeat next week.
     var selectedDays by remember(existing) {
         mutableStateOf(existing?.activeDays ?: emptySet())
     }
 
-    fun resolvedHour12(): Int = hour12Text.toIntOrNull()?.coerceIn(1, 12) ?: 12
-    fun resolvedMinute(): Int = minuteText.toIntOrNull()?.coerceIn(0, 59) ?: 0
+    fun resolvedHour12(): Int = hour12Field.text.toIntOrNull()?.coerceIn(1, 12) ?: 12
+    fun resolvedMinute(): Int = minuteField.text.toIntOrNull()?.coerceIn(0, 59) ?: 0
     fun resolvedHour24(): Int {
         val h12 = resolvedHour12()
         return when {
@@ -579,15 +544,22 @@ private fun ScheduleEditorModal(
         }
     }
     fun resolvedDuration(): Int =
-        durationText.toIntOrNull()?.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES) ?: 45
+        durationField.text.toIntOrNull()?.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES) ?: 45
+
+    fun setDurationValue(minutes: Int) {
+        val text = minutes.coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES).toString()
+        durationField = TextFieldValue(text = text, selection = TextRange(text.length))
+    }
 
     fun applyTotalMinutes(totalMinutes: Int) {
         val normalized = ((totalMinutes % 1440) + 1440) % 1440
         val h24 = normalized / 60
         val m = normalized % 60
         val h12 = if (h24 % 12 == 0) 12 else h24 % 12
-        hour12Text = "%02d".format(h12)
-        minuteText = "%02d".format(m)
+        val hText = "%02d".format(h12)
+        val mText = "%02d".format(m)
+        hour12Field = TextFieldValue(text = hText, selection = TextRange(hText.length))
+        minuteField = TextFieldValue(text = mText, selection = TextRange(mText.length))
         isPm = h24 >= 12
     }
 
@@ -712,7 +684,7 @@ private fun ScheduleEditorModal(
                         Box(
                             modifier = Modifier
                                 .testTag("modal_start_hour_dec")
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     applyTotalMinutes(resolvedHour24() * 60 + resolvedMinute() - 60)
@@ -722,11 +694,22 @@ private fun ScheduleEditorModal(
                             Text("−", style = MaterialTheme.typography.titleMedium, color = VesperPrimary)
                         }
                         BasicTextField(
-                            value = hour12Text,
-                            onValueChange = { raw ->
-                                val digits = raw.filter { it.isDigit() }.take(2)
-                                val parsed = digits.toIntOrNull()
-                                hour12Text = if (parsed != null && parsed > 12) "12" else digits
+                            value = hour12Field,
+                            onValueChange = { incoming ->
+                                val digits = incoming.text.filter { it.isDigit() }
+                                val clipped = if (digits.length > 2) digits.takeLast(2) else digits
+                                val parsed = clipped.toIntOrNull()
+                                val finalText = when {
+                                    clipped.isEmpty() -> ""
+                                    parsed != null && parsed > 12 -> clipped.takeLast(1)
+                                    else -> clipped
+                                }
+                                val cursor = if (finalText == incoming.text) {
+                                    incoming.selection
+                                } else {
+                                    TextRange(finalText.length)
+                                }
+                                hour12Field = TextFieldValue(text = finalText, selection = cursor)
                             },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -738,13 +721,51 @@ private fun ScheduleEditorModal(
                             ),
                             cursorBrush = SolidColor(VesperPrimary),
                             modifier = Modifier
-                                .width(36.dp)
+                                .width(48.dp)
+                                .height(42.dp)
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) {
+                                        hour12Field = hour12Field.copy(
+                                            selection = TextRange(0, hour12Field.text.length),
+                                        )
+                                    } else {
+                                        val formatted = "%02d".format(resolvedHour12())
+                                        hour12Field = TextFieldValue(
+                                            text = formatted,
+                                            selection = TextRange(formatted.length),
+                                        )
+                                    }
+                                }
                                 .testTag("modal_start_hour_input"),
+                            decorationBox = { innerTextField ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .neuRaised(
+                                            cornerRadius = 10.dp,
+                                            backgroundColor = VesperSurfaceContainer,
+                                            depth = NeuDepth.RaisedSmall,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (hour12Field.text.isEmpty()) {
+                                        Text(
+                                            text = "12",
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = MaterialTheme.typography.displayMedium.fontFamily,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = VesperOnSurfaceVariant.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
                         )
                         Box(
                             modifier = Modifier
                                 .testTag("modal_start_hour_inc")
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     applyTotalMinutes(resolvedHour24() * 60 + resolvedMinute() + 60)
@@ -769,7 +790,7 @@ private fun ScheduleEditorModal(
                         Box(
                             modifier = Modifier
                                 .testTag("modal_start_minute_dec")
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     applyTotalMinutes(resolvedHour24() * 60 + resolvedMinute() - 1)
@@ -779,11 +800,22 @@ private fun ScheduleEditorModal(
                             Text("−", style = MaterialTheme.typography.titleMedium, color = VesperPrimary)
                         }
                         BasicTextField(
-                            value = minuteText,
-                            onValueChange = { raw ->
-                                val digits = raw.filter { it.isDigit() }.take(2)
-                                val parsed = digits.toIntOrNull()
-                                minuteText = if (parsed != null && parsed > 59) "59" else digits
+                            value = minuteField,
+                            onValueChange = { incoming ->
+                                val digits = incoming.text.filter { it.isDigit() }
+                                val clipped = if (digits.length > 2) digits.takeLast(2) else digits
+                                val parsed = clipped.toIntOrNull()
+                                val finalText = when {
+                                    clipped.isEmpty() -> ""
+                                    parsed != null && parsed > 59 -> clipped.takeLast(1)
+                                    else -> clipped
+                                }
+                                val cursor = if (finalText == incoming.text) {
+                                    incoming.selection
+                                } else {
+                                    TextRange(finalText.length)
+                                }
+                                minuteField = TextFieldValue(text = finalText, selection = cursor)
                             },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -795,13 +827,51 @@ private fun ScheduleEditorModal(
                             ),
                             cursorBrush = SolidColor(VesperPrimary),
                             modifier = Modifier
-                                .width(36.dp)
+                                .width(48.dp)
+                                .height(42.dp)
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) {
+                                        minuteField = minuteField.copy(
+                                            selection = TextRange(0, minuteField.text.length),
+                                        )
+                                    } else {
+                                        val formatted = "%02d".format(resolvedMinute())
+                                        minuteField = TextFieldValue(
+                                            text = formatted,
+                                            selection = TextRange(formatted.length),
+                                        )
+                                    }
+                                }
                                 .testTag("modal_start_minute_input"),
+                            decorationBox = { innerTextField ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .neuRaised(
+                                            cornerRadius = 10.dp,
+                                            backgroundColor = VesperSurfaceContainer,
+                                            depth = NeuDepth.RaisedSmall,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (minuteField.text.isEmpty()) {
+                                        Text(
+                                            text = "00",
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = MaterialTheme.typography.displayMedium.fontFamily,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = VesperOnSurfaceVariant.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
                         )
                         Box(
                             modifier = Modifier
                                 .testTag("modal_start_minute_inc")
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     applyTotalMinutes(resolvedHour24() * 60 + resolvedMinute() + 1)
@@ -861,7 +931,7 @@ private fun ScheduleEditorModal(
                             cornerRadius = 16.dp,
                             backgroundColor = VesperSurfaceContainerLow,
                         )
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -873,7 +943,7 @@ private fun ScheduleEditorModal(
                             .clickable {
                                 val current = resolvedDuration()
                                 val step = if (current <= 15) 1 else 5
-                                durationText = (current - step).coerceAtLeast(1).toString()
+                                setDurationValue((current - step).coerceAtLeast(1))
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -882,31 +952,71 @@ private fun ScheduleEditorModal(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         BasicTextField(
-                            value = durationText,
-                            onValueChange = { raw ->
-                                val digits = raw.filter { it.isDigit() }.take(4)
+                            value = durationField,
+                            onValueChange = { incoming ->
+                                val digits = incoming.text.filter { it.isDigit() }.take(4)
                                 val parsed = digits.toIntOrNull()
-                                durationText = if (parsed != null && parsed > FocusWindowEngine.MAX_WINDOW_MINUTES) {
+                                val finalText = if (parsed != null && parsed > FocusWindowEngine.MAX_WINDOW_MINUTES) {
                                     FocusWindowEngine.MAX_WINDOW_MINUTES.toString()
                                 } else {
                                     digits
                                 }
+                                val cursor = if (finalText == incoming.text) {
+                                    incoming.selection
+                                } else {
+                                    TextRange(finalText.length)
+                                }
+                                durationField = TextFieldValue(text = finalText, selection = cursor)
                             },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             textStyle = MaterialTheme.typography.titleMedium.copy(
                                 fontFamily = MaterialTheme.typography.displayMedium.fontFamily,
                                 fontFeatureSettings = "tnum",
-                                textAlign = TextAlign.End,
+                                textAlign = TextAlign.Center,
                                 color = VesperPrimary,
                             ),
                             cursorBrush = SolidColor(VesperPrimary),
                             modifier = Modifier
-                                .width(56.dp)
+                                .width(84.dp)
+                                .height(42.dp)
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) {
+                                        durationField = durationField.copy(
+                                            selection = TextRange(0, durationField.text.length),
+                                        )
+                                    } else if (durationField.text.isBlank()) {
+                                        setDurationValue(resolvedDuration())
+                                    }
+                                }
                                 .testTag("modal_duration_input"),
+                            decorationBox = { innerTextField ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .neuRaised(
+                                            cornerRadius = 10.dp,
+                                            backgroundColor = VesperSurfaceContainer,
+                                            depth = NeuDepth.RaisedSmall,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (durationField.text.isEmpty()) {
+                                        Text(
+                                            text = "45",
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = MaterialTheme.typography.displayMedium.fontFamily,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = VesperOnSurfaceVariant.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
                         )
                         Text(
                             text = stringResource(R.string.modal_minutes_unit),
@@ -923,9 +1033,7 @@ private fun ScheduleEditorModal(
                             .clickable {
                                 val current = resolvedDuration()
                                 val step = if (current < 15) 1 else 5
-                                durationText = (current + step)
-                                    .coerceAtMost(FocusWindowEngine.MAX_WINDOW_MINUTES)
-                                    .toString()
+                                setDurationValue(current + step)
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -933,7 +1041,7 @@ private fun ScheduleEditorModal(
                     }
                 }
 
-                val currentDuration = durationText.toIntOrNull()
+                val currentDuration = durationField.text.toIntOrNull()
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -959,7 +1067,7 @@ private fun ScheduleEditorModal(
                                     }
                                 )
                                 .clip(CircleShape)
-                                .clickable { durationText = preset.toString() }
+                                .clickable { setDurationValue(preset) }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Text(

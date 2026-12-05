@@ -241,12 +241,16 @@
     <string name="custom_allowlist_remove_cta">Remove</string>
     <string name="custom_allowlist_custom_badge">Custom allowed app</string>
     <string name="custom_allowlist_blocked_conflict_short">Overridden by Blocked app rule</string>
-    <string name="custom_allowlist_picker_title">Allow an app during focus</string>
-    <string name="custom_allowlist_picker_subtitle">Pick an installed app to add to your focus allowlist</string>
+    <string name="custom_allowlist_picker_title">Allow apps during focus</string>
+    <string name="custom_allowlist_picker_subtitle">Select one or more installed apps to allow during focus</string>
+    <string name="custom_allowlist_add_selected_cta">Add selected (%1$d)</string>
+    <string name="custom_allowlist_select_apps_cta">Select apps</string>
     <string name="custom_allowlist_confirm_title">Confirm allowed app</string>
     <string name="custom_allowlist_confirm_body">%1$s will remain accessible during active focus sessions. You can remove it anytime.</string>
     <string name="custom_allowlist_blocked_conflict_warning">Heads up: %1$s currently has a Blocked app rule. While App blocking is on, the Blocked rule wins over the focus allowlist.</string>
     <string name="custom_allowlist_blocked_conflict_paused_warning">Note: %1$s has a Blocked app rule. It will stay blocked whenever App blocking is turned on.</string>
+    <string name="custom_allowlist_blocked_conflict_multi_warning">Heads up: %1$d selected app(s) have a Blocked app rule. While App blocking is on, Blocked rules override the focus allowlist.</string>
+    <string name="custom_allowlist_blocked_conflict_multi_paused_warning">Note: %1$d selected app(s) have a Blocked app rule. They will stay blocked whenever App blocking is turned on.</string>
     <string name="custom_allowlist_time_lock_notice">Time Lock is active: adding apps to the focus allowlist is locked until Time Lock ends.</string>
     <string name="custom_allowlist_back_cta">Back</string>
     <string name="custom_allowlist_confirm_cta">Add to allowlist</string>
@@ -301,7 +305,21 @@
     <string name="settings_uninstall_protection_disable_dialog_body">Time Lock is active (%1$s remaining). Enter your Time Lock password to disable uninstall protection.</string>
     <string name="settings_strict_lock_title">Strict lock</string>
     <string name="settings_strict_lock_desc">Block all of Android Settings while a Time Lock is active, even outside focus windows</string>
+    <string name="time_lock_setup_strict_lock_title">Strict lock (Recommended)</string>
+    <string name="time_lock_setup_strict_lock_note">Class-name blocking of Settings pages is best-effort and varies by device. Turn on Strict lock to block all of Settings while Time Lock is active.</string>
     <string name="time_lock_protected_kickback_notice">Protected by Time Lock (%1$s remaining). Uninstall and lock-bypass settings are locked.</string>
+
+    <!-- Cross-Screen Setup Permissions Prompt -->
+    <string name="permissions_prompt_title">Enable required permissions</string>
+    <string name="permissions_prompt_missing_desc">Missing (%1$d): %2$s</string>
+    <string name="permissions_prompt_cta">Enable</string>
+    <string name="permissions_short_overlay">Overlay</string>
+    <string name="permissions_short_accessibility">Accessibility Guard</string>
+    <string name="permissions_short_usage">Usage Access</string>
+    <string name="permissions_short_exact_alarm">Alarms &amp; reminders</string>
+    <string name="permissions_short_auto_time">Auto Date &amp; Time</string>
+    <string name="uninstall_protection_prompt_title">Enable uninstall protection</string>
+    <string name="uninstall_protection_prompt_desc">All other permissions are enabled. Turn on Uninstall protection so Vesper Focus cannot be uninstalled while locked.</string>
 </resources>
 
 

@@ -119,6 +119,25 @@ object TimeLockEngine {
         effectiveNowMillis: Long,
     ): Boolean = isLoosening && isActive(state, effectiveNowMillis)
 
+    const val DEFAULT_STRICT_LOCK_ON_SETUP: Boolean = true
+
+    /**
+     * Returns true when the Time Lock creation UI should show the Strict Lock recommendation
+     * prompt (whenever Strict Lock is currently turned off).
+     */
+    fun shouldRecommendStrictLockOnSetup(isStrictLockCurrentlyEnabled: Boolean): Boolean =
+        !isStrictLockCurrentlyEnabled
+
+    /**
+     * Resolves the Strict Lock value to apply upon Time Lock activation:
+     * preserves an already-enabled Strict Lock setting, otherwise applies the setup switch
+     * (which defaults to ON).
+     */
+    fun resolveStrictLockOnActivation(
+        isStrictLockCurrentlyEnabled: Boolean,
+        setupSwitchEnabled: Boolean,
+    ): Boolean = isStrictLockCurrentlyEnabled || setupSwitchEnabled
+
     /**
      * Turning off Strict Lock weakens Time Lock protection and counts as loosening;
      * turning it on is tightening and is always allowed immediately.

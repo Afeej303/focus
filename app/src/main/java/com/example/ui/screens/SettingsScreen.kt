@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,7 @@ import com.example.ui.components.DisableUninstallProtectionDialog
 import com.example.ui.components.NeuDepth
 import com.example.ui.components.PrayerFocusCallbacks
 import com.example.ui.components.PrayerSettingsModal
+import com.example.ui.components.SetupPermissionsBanner
 import com.example.ui.components.TimeLockCard
 import com.example.ui.components.TimeLockEarlyUnlockDialog
 import com.example.ui.components.TimeLockExtendDialog
@@ -48,6 +50,7 @@ import com.example.ui.components.TimeLockSetupDialog
 import com.example.ui.components.VesperToggleSwitch
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
+import com.example.ui.state.SetupPermissionPromptState
 import com.example.ui.state.VesperUiState
 import com.example.ui.theme.VesperOnPrimary
 import com.example.ui.theme.VesperOnSurface
@@ -74,11 +77,12 @@ fun SettingsScreen(
     onRequestDisableDeviceAdmin: () -> Unit = {},
     onAttemptDisableDeviceAdminWithPassword: (String) -> Unit = {},
     onClearAdminDisableFeedback: () -> Unit = {},
-    onActivatePasswordTimeLock: (Int, String) -> Unit = { _, _ -> },
-    onActivateNoEarlyUnlockTimeLock: (Int) -> Unit = {},
+    onActivatePasswordTimeLock: (Int, String, Boolean) -> Unit = { _, _, _ -> },
+    onActivateNoEarlyUnlockTimeLock: (Int, Boolean) -> Unit = { _, _ -> },
     onExtendTimeLock: (Int) -> Unit = {},
     onAttemptEarlyUnlock: (String) -> Unit = {},
     onDismissTimeLockNotice: () -> Unit = {},
+    onDismissUninstallProtectionNotice: () -> Unit = {},
     onClearTimeLockUnlockFeedback: () -> Unit = {},
     prayerCallbacks: PrayerFocusCallbacks = PrayerFocusCallbacks(),
     modifier: Modifier = Modifier,
@@ -90,6 +94,12 @@ fun SettingsScreen(
     var showPrayerSettingsModal by remember { mutableStateOf(false) }
 
     val pinnedTzId = uiState.preferences.pinnedTimeZoneId.ifBlank { TimeZone.getDefault().id }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onDismissUninstallProtectionNotice()
+        }
+    }
 
     LaunchedEffect(uiState.isTimeLockActive) {
         if (uiState.isTimeLockActive && showTimeLockSetup) {
@@ -144,6 +154,27 @@ fun SettingsScreen(
                     TimeLockNoticeBanner(
                         message = uiState.timeLockNotice,
                         onDismiss = onDismissTimeLockNotice,
+                    )
+                }
+            }
+
+            if (uiState.setupPermissionPrompt != SetupPermissionPromptState.AllEnabled) {
+                item(key = "settings_permissions_prompt") {
+                    SetupPermissionsBanner(
+                        promptState = uiState.setupPermissionPrompt,
+                        onEnablePermissions = {
+                            val prompt = uiState.setupPermissionPrompt
+                            if (prompt is SetupPermissionPromptState.MissingPermissions) {
+                                when {
+                                    prompt.missingOverlay -> onRequestOverlayPermission()
+                                    prompt.missingAccessibility -> onRequestAccessibilityGuard()
+                                    prompt.missingUsageAccess -> onRequestUsageAccess()
+                                    prompt.missingExactAlarm -> onRequestExactAlarmPermission()
+                                    prompt.missingAutoTime -> onRequestAutoTimeSettings()
+                                }
+                            }
+                        },
+                        onEnableUninstallProtection = onRequestEnableDeviceAdmin,
                     )
                 }
             }
@@ -231,6 +262,13 @@ fun SettingsScreen(
                             }
                         },
                     )
+                    if (uiState.uninstallProtectionNotice != null) {
+                        TimeLockNoticeBanner(
+                            message = uiState.uninstallProtectionNotice,
+                            onDismiss = onDismissUninstallProtectionNotice,
+                            bannerTestTag = "uninstall_protection_notice_banner",
+                        )
+                    }
                 }
             }
 
@@ -409,6 +447,7 @@ fun SettingsScreen(
             onActivatePassword = onActivatePasswordTimeLock,
             onActivateNoEarlyUnlock = onActivateNoEarlyUnlockTimeLock,
             isTimeLockActive = uiState.isTimeLockActive,
+            isStrictLockCurrentlyEnabled = uiState.preferences.strictLockEnabled,
         )
     }
 

@@ -26,6 +26,9 @@ import com.example.service.TimeLockMode
 import com.example.service.UsageEventKind
 import com.example.service.UsageEventSample
 import com.example.ui.state.ActiveTimerState
+import com.example.ui.state.SetupPermissionPromptState
+import com.example.ui.state.VesperUiState
+import com.example.ui.state.evaluateSetupPermissionPrompt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -2248,7 +2251,134 @@ class ExampleUnitTest {
         assertTrue("Expected Allowed once Time Lock has expired", unlockedDecision is RemoveAdminDecision.Allowed)
         assertEquals(2, removedCount)
     }
+
+    @Test
+    fun focusScheduleScheduler_startAlarmUsesAlarmClockAndFallsBackOnlyOnSecurityException() {
+        // 1. Normal path: uses setAlarmClock and never invokes setAndAllowWhileIdle fallback
+        var alarmClockCalls = 0
+        var fallbackCalls = 0
+        val normalStrategy = FocusScheduleScheduler.dispatchStartAlarm(
+            scheduleAlarmClock = { alarmClockCalls++ },
+            scheduleInexactFallback = { fallbackCalls++ },
+        )
+        assertEquals(FocusScheduleScheduler.StartAlarmStrategy.ALARM_CLOCK, normalStrategy)
+        assertEquals(1, alarmClockCalls)
+        assertEquals(0, fallbackCalls)
+
+        // 2. SecurityException from setAlarmClock -> falls back to setAndAllowWhileIdle
+        alarmClockCalls = 0
+        fallbackCalls = 0
+        val fallbackStrategy = FocusScheduleScheduler.dispatchStartAlarm(
+            scheduleAlarmClock = {
+                alarmClockCalls++
+                throw SecurityException("Exact alarm denied")
+            },
+            scheduleInexactFallback = { fallbackCalls++ },
+        )
+        assertEquals(FocusScheduleScheduler.StartAlarmStrategy.INEXACT_FALLBACK, fallbackStrategy)
+        assertEquals(1, alarmClockCalls)
+        assertEquals(1, fallbackCalls)
+
+        // 3. Non-SecurityException must NOT silently trigger inexact fallback
+        fallbackCalls = 0
+        var caughtIllegalState = false
+        try {
+            FocusScheduleScheduler.dispatchStartAlarm(
+                scheduleAlarmClock = { throw IllegalStateException("Unexpected") },
+                scheduleInexactFallback = { fallbackCalls++ },
+            )
+        } catch (_: IllegalStateException) {
+            caughtIllegalState = true
+        }
+        assertTrue("Expected non-SecurityException to propagate", caughtIllegalState)
+        assertEquals(0, fallbackCalls)
+    }
+
+    @Test
+    fun timeLockSetup_recommendsStrictLockWhenOffAndDefaultsSwitchToOn() {
+        // Default switch state during Time Lock setup is ON
+        assertTrue(TimeLockEngine.DEFAULT_STRICT_LOCK_ON_SETUP)
+
+        // Prompt shown only when Strict Lock is currently OFF
+        assertTrue(TimeLockEngine.shouldRecommendStrictLockOnSetup(isStrictLockCurrentlyEnabled = false))
+        assertFalse(TimeLockEngine.shouldRecommendStrictLockOnSetup(isStrictLockCurrentlyEnabled = true))
+
+        // Resolution on activation:
+        // - Strict Lock off + default switch ON -> enables Strict Lock
+        assertTrue(
+            TimeLockEngine.resolveStrictLockOnActivation(
+                isStrictLockCurrentlyEnabled = false,
+                setupSwitchEnabled = TimeLockEngine.DEFAULT_STRICT_LOCK_ON_SETUP,
+            ),
+        )
+        // - Strict Lock off + user explicitly turns switch OFF -> keeps Strict Lock off
+        assertFalse(
+            TimeLockEngine.resolveStrictLockOnActivation(
+                isStrictLockCurrentlyEnabled = false,
+                setupSwitchEnabled = false,
+            ),
+        )
+        // - Strict Lock already ON -> stays ON even if setup switch value were false
+        assertTrue(
+            TimeLockEngine.resolveStrictLockOnActivation(
+                isStrictLockCurrentlyEnabled = true,
+                setupSwitchEnabled = false,
+            ),
+        )
+    }
+
+    @Test
+    fun setupPermissionPrompt_handlesMissingPermissionsUninstallProtectionAndAllEnabled() {
+        // 1. Missing any core permission -> MissingPermissions (even if device admin is active or inactive)
+        val missingSome = evaluateSetupPermissionPrompt(
+            hasOverlayPermission = false,
+            hasAccessibilityGuard = true,
+            hasUsageAccessPermission = false,
+            hasExactAlarmPermission = true,
+            hasAutoTimeEnabled = true,
+            isDeviceAdminActive = false,
+        )
+        assertTrue(missingSome is SetupPermissionPromptState.MissingPermissions)
+        val missing = missingSome as SetupPermissionPromptState.MissingPermissions
+        assertEquals(2, missing.missingCount)
+        assertTrue(missing.missingOverlay)
+        assertFalse(missing.missingAccessibility)
+        assertTrue(missing.missingUsageAccess)
+        assertFalse(missing.missingExactAlarm)
+        assertFalse(missing.missingAutoTime)
+
+        // 2. All 5 core permissions enabled, but Uninstall protection is off -> EnableUninstallProtection
+        val needUninstallProtection = evaluateSetupPermissionPrompt(
+            hasOverlayPermission = true,
+            hasAccessibilityGuard = true,
+            hasUsageAccessPermission = true,
+            hasExactAlarmPermission = true,
+            hasAutoTimeEnabled = true,
+            isDeviceAdminActive = false,
+        )
+        assertEquals(SetupPermissionPromptState.EnableUninstallProtection, needUninstallProtection)
+
+        // 3. All 5 core permissions AND Uninstall protection enabled -> AllEnabled (hide banner)
+        val allEnabled = evaluateSetupPermissionPrompt(
+            hasOverlayPermission = true,
+            hasAccessibilityGuard = true,
+            hasUsageAccessPermission = true,
+            hasExactAlarmPermission = true,
+            hasAutoTimeEnabled = true,
+            isDeviceAdminActive = true,
+        )
+        assertEquals(SetupPermissionPromptState.AllEnabled, allEnabled)
+
+        // 4. VesperUiState keeps uninstallProtectionNotice isolated from global timeLockNotice
+        val state = VesperUiState(
+            timeLockNotice = null,
+            uninstallProtectionNotice = "Uninstall protection cannot be disabled while Time Lock is active (1d remaining).",
+        )
+        assertNull(state.timeLockNotice)
+        assertNotNull(state.uninstallProtectionNotice)
+    }
 }
+
 
 
 

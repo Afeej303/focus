@@ -193,10 +193,34 @@ object FocusScheduleScheduler {
         return null
     }
 
+    enum class StartAlarmStrategy {
+        ALARM_CLOCK,
+        INEXACT_FALLBACK,
+    }
+
     /**
-     * Schedules a schedule/prayer start alarm using [AlarmManager.setAlarmClock] when exact alarms
-     * are allowed so the alarm fires at the exact scheduled second even in Doze and carries a
-     * background foreground-service start exemption on Android 12–16.
+     * Always attempts [scheduleAlarmClock] first without checking `canScheduleExactAlarms()`,
+     * falling back to [scheduleInexactFallback] only when a [SecurityException] is thrown.
+     */
+    internal fun dispatchStartAlarm(
+        scheduleAlarmClock: () -> Unit,
+        scheduleInexactFallback: () -> Unit,
+    ): StartAlarmStrategy {
+        return try {
+            scheduleAlarmClock()
+            StartAlarmStrategy.ALARM_CLOCK
+        } catch (_: SecurityException) {
+            scheduleInexactFallback()
+            StartAlarmStrategy.INEXACT_FALLBACK
+        }
+    }
+
+    /**
+     * Schedules a schedule/prayer start alarm using [AlarmManager.setAlarmClock] unconditionally
+     * (without gating on `canScheduleExactAlarms()`) so the alarm fires at the exact scheduled
+     * second even in Doze and carries a background foreground-service start exemption on
+     * Android 12–16. Falls back to [AlarmManager.setAndAllowWhileIdle] only if `setAlarmClock`
+     * throws [SecurityException].
      */
     private fun scheduleStartAlarm(
         context: Context,
@@ -204,21 +228,23 @@ object FocusScheduleScheduler {
         triggerAtMillis: Long,
         pendingIntent: PendingIntent,
     ) {
+        val showIntent = buildShowAlarmPendingIntent(context)
         runCatching {
-            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
-            if (canExact) {
-                val showIntent = buildShowAlarmPendingIntent(context)
-                alarmManager.setAlarmClock(
-                    AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
-                    pendingIntent,
-                )
-            } else {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent,
-                )
-            }
+            dispatchStartAlarm(
+                scheduleAlarmClock = {
+                    alarmManager.setAlarmClock(
+                        AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
+                        pendingIntent,
+                    )
+                },
+                scheduleInexactFallback = {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerAtMillis,
+                        pendingIntent,
+                    )
+                },
+            )
         }
     }
 

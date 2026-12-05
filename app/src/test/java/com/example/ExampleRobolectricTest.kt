@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.AlarmManager
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -13,7 +14,9 @@ import com.example.data.FocusPreferencesStore
 import com.example.data.FocusRepository
 import com.example.data.FocusScheduleEntity
 import com.example.data.VesperFocusDatabase
+import com.example.prayer.PrayerSettings
 import com.example.service.FocusScheduleScheduler
+import com.example.ui.components.TimeLockSetupDialog
 import com.example.ui.screens.FocusSessionOverlayScreen
 import com.example.ui.screens.SchedulesAndTimersScreen
 import com.example.ui.screens.SettingsScreen
@@ -23,12 +26,14 @@ import com.example.ui.theme.VesperFocusTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -155,7 +160,7 @@ class ExampleRobolectricTest {
         )
 
         var started = false
-        var grantedRequested = false
+        var openedSettings = false
         composeRule.setContent {
             VesperFocusTheme {
                 FocusSessionOverlayScreen(
@@ -163,17 +168,17 @@ class ExampleRobolectricTest {
                     onStartFocus = { started = true },
                     onSaveNotes = {},
                     onSelectAmbientTrack = {},
-                    onOpenRules = {},
-                    onRequestOverlayPermission = { grantedRequested = true },
+                    onOpenRules = { openedSettings = true },
+                    onRequestOverlayPermission = {},
                 )
             }
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("overlay_permission_banner").assertIsDisplayed()
-        composeRule.onNodeWithTag("grant_overlay_permission_button").performClick()
+        composeRule.onNodeWithTag("setup_permissions_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("setup_permissions_action_button").performClick()
         composeRule.onNodeWithTag("start_focus_lock_button").performClick()
-        assertTrue(grantedRequested)
+        assertTrue(openedSettings)
         assertTrue(started)
     }
 
@@ -244,5 +249,118 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("rule_block_notifications").performClick()
         composeRule.waitForIdle()
         assertTrue(blockNotificationsToggled)
+    }
+
+    @Test
+    fun scheduleAndPrayerStartAlarms_useSetAlarmClockEvenWhenExactAlarmFlagIsFalse() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val shadowAlarmManager = Shadows.shadowOf(alarmManager)
+
+        val schedule = FocusScheduleEntity(
+            id = 42L,
+            label = "Deep Work",
+            hour24 = 9,
+            minute = 15,
+            durationMinutes = 45,
+            daysMask = "0,1,2,3,4,5,6",
+            isEnabled = true,
+        )
+        FocusScheduleScheduler.scheduleNextAlarm(context, schedule)
+        assertNotNull(
+            "Expected schedule start alarm to register via AlarmManager.setAlarmClock",
+            alarmManager.nextAlarmClock,
+        )
+
+        shadowAlarmManager.scheduledAlarms.clear()
+        val prayerSettings = PrayerSettings(
+            enabled = true,
+            fajrEnabled = true,
+            dhuhrEnabled = false,
+            asrEnabled = false,
+            maghribEnabled = false,
+            ishaEnabled = false,
+        )
+        FocusScheduleScheduler.syncPrayerAlarms(context, prayerSettings)
+        assertNotNull(
+            "Expected prayer start alarm to register via AlarmManager.setAlarmClock",
+            alarmManager.nextAlarmClock,
+        )
+    }
+
+    @Test
+    fun timeLockSetupDialog_whenStrictLockOff_showsPromptAndDefaultsStrictLockToOn() {
+        var activatedStrictLock: Boolean? = null
+
+        composeRule.setContent {
+            VesperFocusTheme {
+                TimeLockSetupDialog(
+                    onDismiss = {},
+                    onActivatePassword = { _, _, strict -> activatedStrictLock = strict },
+                    onActivateNoEarlyUnlock = { _, strict -> activatedStrictLock = strict },
+                    isTimeLockActive = false,
+                    isStrictLockCurrentlyEnabled = false,
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("time_lock_setup_strict_lock_prompt").assertIsDisplayed()
+        composeRule.onNodeWithTag("time_lock_setup_strict_lock_toggle").assertIsDisplayed()
+        composeRule.onNodeWithText("best-effort", substring = true).assertIsDisplayed()
+
+        // Activate without toggling Strict Lock -> defaults to ON (true)
+        composeRule.onNodeWithTag("time_lock_mode_no_early").performClick()
+        composeRule.onNodeWithTag("time_lock_confirm_activate").performClick()
+        composeRule.waitForIdle()
+        assertEquals(true, activatedStrictLock)
+    }
+
+    @Test
+    fun timeLockSetupDialog_whenStrictLockOffAndToggledOff_passesStrictLockFalse() {
+        var activatedStrictLock: Boolean? = null
+
+        composeRule.setContent {
+            VesperFocusTheme {
+                TimeLockSetupDialog(
+                    onDismiss = {},
+                    onActivatePassword = { _, _, strict -> activatedStrictLock = strict },
+                    onActivateNoEarlyUnlock = { _, strict -> activatedStrictLock = strict },
+                    isTimeLockActive = false,
+                    isStrictLockCurrentlyEnabled = false,
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("time_lock_setup_strict_lock_toggle").performClick()
+        composeRule.onNodeWithTag("time_lock_mode_no_early").performClick()
+        composeRule.onNodeWithTag("time_lock_confirm_activate").performClick()
+        composeRule.waitForIdle()
+        assertFalse(activatedStrictLock ?: true)
+    }
+
+    @Test
+    fun timeLockSetupDialog_whenStrictLockAlreadyOn_hidesPromptAndKeepsStrictLockOn() {
+        var activatedStrictLock: Boolean? = null
+
+        composeRule.setContent {
+            VesperFocusTheme {
+                TimeLockSetupDialog(
+                    onDismiss = {},
+                    onActivatePassword = { _, _, strict -> activatedStrictLock = strict },
+                    onActivateNoEarlyUnlock = { _, strict -> activatedStrictLock = strict },
+                    isTimeLockActive = false,
+                    isStrictLockCurrentlyEnabled = true,
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("time_lock_setup_strict_lock_prompt").assertDoesNotExist()
+        composeRule.onNodeWithTag("time_lock_mode_no_early").performClick()
+        composeRule.onNodeWithTag("time_lock_confirm_activate").performClick()
+        composeRule.waitForIdle()
+        assertEquals(true, activatedStrictLock)
     }
 }

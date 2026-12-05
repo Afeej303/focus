@@ -26,7 +26,7 @@ import java.util.TimeZone
 private val Context.focusDataStore: DataStore<Preferences> by preferencesDataStore(name = "vesper_focus_prefs")
 
 data class FocusPreferences(
-    val customDurationMinutes: Int = 45,
+    val customDurationMinutes: Int = 1,
     val blockNotifications: Boolean = true,
     val dimLockScreen: Boolean = true,
     val autoStartSchedules: Boolean = true,
@@ -34,8 +34,8 @@ data class FocusPreferences(
     val strictLockEnabled: Boolean = false,
     val pinnedTimeZoneId: String = "",
     val activeSessionTitle: String = "Deep Work",
-    val activeSessionMaxSeconds: Int = 45 * 60,
-    val activeSessionRemainingSeconds: Int = 23 * 60 + 40,
+    val activeSessionMaxSeconds: Int = 60,
+    val activeSessionRemainingSeconds: Int = 60,
     val activeSessionUntilLabel: String = "Until 09:00 AM",
     val focusNotesText: String = "",
 )
@@ -96,7 +96,7 @@ class FocusPreferencesStore(private val context: Context) {
 
     val preferencesFlow: Flow<FocusPreferences> = context.focusDataStore.data.map { prefs ->
         FocusPreferences(
-            customDurationMinutes = (prefs[Keys.CUSTOM_DURATION_MINUTES] ?: 45)
+            customDurationMinutes = (prefs[Keys.CUSTOM_DURATION_MINUTES] ?: 1)
                 .coerceIn(1, FocusWindowEngine.MAX_WINDOW_MINUTES),
             blockNotifications = prefs[Keys.BLOCK_NOTIFICATIONS] ?: true,
             dimLockScreen = prefs[Keys.DIM_LOCK_SCREEN] ?: true,
@@ -105,8 +105,8 @@ class FocusPreferencesStore(private val context: Context) {
             strictLockEnabled = prefs[Keys.STRICT_LOCK_ENABLED] ?: false,
             pinnedTimeZoneId = prefs[Keys.PINNED_TIMEZONE_ID].orEmpty(),
             activeSessionTitle = prefs[Keys.ACTIVE_SESSION_TITLE] ?: "Deep Work",
-            activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: (45 * 60),
-            activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: (23 * 60 + 40),
+            activeSessionMaxSeconds = prefs[Keys.ACTIVE_SESSION_MAX_SECONDS] ?: 60,
+            activeSessionRemainingSeconds = prefs[Keys.ACTIVE_SESSION_REMAINING_SECONDS] ?: 60,
             activeSessionUntilLabel = prefs[Keys.ACTIVE_SESSION_UNTIL_LABEL] ?: "Until 09:00 AM",
             focusNotesText = prefs[Keys.FOCUS_NOTES_TEXT] ?: "",
         )

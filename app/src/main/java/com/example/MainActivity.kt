@@ -289,6 +289,7 @@ fun VesperFocusApp(
                     onOpenRules = { navigateToTab(VesperNavRoutes.ROUTE_SETTINGS) },
                     onOpenApps = { navigateToTab(VesperNavRoutes.ROUTE_APPS) },
                     onRequestOverlayPermission = openOverlayPermissionSettings,
+                    onRequestEnableDeviceAdmin = requestEnableDeviceAdmin,
                     onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
                 )
             }
@@ -309,6 +310,8 @@ fun VesperFocusApp(
                     },
                     onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
                     onRequestExactAlarmPermission = openExactAlarmPermissionSettings,
+                    onOpenSettings = { navigateToTab(VesperNavRoutes.ROUTE_SETTINGS) },
+                    onRequestEnableDeviceAdmin = requestEnableDeviceAdmin,
                     prayerCallbacks = prayerCallbacks,
                 )
             }
@@ -324,10 +327,11 @@ fun VesperFocusApp(
                     onToggleAppPermitted = viewModel::toggleAppPermitted,
                     onCycleAppMode = viewModel::cycleAppPermissionMode,
                     onAddCustomAllowedApp = viewModel::addCustomAllowedApp,
+                    onAddCustomAllowedApps = viewModel::addCustomAllowedApps,
                     onRemoveCustomAllowedApp = viewModel::removeCustomAllowedApp,
                     onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
-                    onRequestUsageAccess = openUsageAccessGuardSettings,
-                    onRequestAccessibilityGuard = openAccessibilityGuardSettings,
+                    onOpenSettings = { navigateToTab(VesperNavRoutes.ROUTE_SETTINGS) },
+                    onRequestEnableDeviceAdmin = requestEnableDeviceAdmin,
                     onBack = null,
                 )
             }
@@ -353,6 +357,7 @@ fun VesperFocusApp(
                     onExtendTimeLock = viewModel::extendTimeLock,
                     onAttemptEarlyUnlock = viewModel::attemptTimeLockEarlyUnlock,
                     onDismissTimeLockNotice = viewModel::clearTimeLockNotice,
+                    onDismissUninstallProtectionNotice = viewModel::clearUninstallProtectionNotice,
                     onClearTimeLockUnlockFeedback = viewModel::clearTimeLockUnlockFeedback,
                     prayerCallbacks = prayerCallbacks,
                 )

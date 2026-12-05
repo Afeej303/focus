@@ -38,9 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
@@ -75,18 +73,20 @@ import com.example.data.CustomAllowedAppEntity
 import com.example.service.FocusSessionController
 import com.example.service.FocusWindowEngine
 import com.example.ui.components.NeuDepth
+import com.example.ui.components.SetupPermissionsBanner
 import com.example.ui.components.TimeLockNoticeBanner
 import com.example.ui.components.neuPressed
 import com.example.ui.components.neuRaised
 import com.example.ui.state.ActiveTimerState
 import com.example.ui.state.AmbientTrack
+import com.example.ui.state.SetupPermissionPromptState
 import com.example.ui.state.VesperUiState
+import com.example.ui.state.evaluateSetupPermissionPrompt
 import com.example.ui.theme.VesperError
 import com.example.ui.theme.VesperOnPrimary
 import com.example.ui.theme.VesperOnSurface
 import com.example.ui.theme.VesperOnSurfaceVariant
 import com.example.ui.theme.VesperPrimary
-import com.example.ui.theme.VesperPrimaryContainer
 import com.example.ui.theme.VesperSurfaceContainer
 import com.example.ui.theme.VesperSurfaceContainerHigh
 import com.example.ui.theme.VesperSurfaceContainerLow
@@ -111,12 +111,21 @@ fun FocusSessionOverlayScreen(
     onOpenRules: () -> Unit,
     onOpenApps: () -> Unit = onOpenRules,
     onRequestOverlayPermission: () -> Unit,
+    onRequestEnableDeviceAdmin: () -> Unit = {},
     onDismissTimeLockNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var activeDialog by remember { mutableStateOf<OverlayDialog?>(null) }
     val isLocked = uiState.timer.isActive
+    val permissionPrompt = evaluateSetupPermissionPrompt(
+        hasOverlayPermission = hasOverlayPermission,
+        hasAccessibilityGuard = uiState.hasAccessibilityGuard,
+        hasUsageAccessPermission = uiState.hasUsageAccessPermission,
+        hasExactAlarmPermission = uiState.hasExactAlarmPermission,
+        hasAutoTimeEnabled = uiState.hasAutoTimeEnabled,
+        isDeviceAdminActive = uiState.isDeviceAdminActive,
+    )
 
     // When a focus session is active, block back navigation so user cannot exit overlay
     SafeBackHandler(enabled = isLocked && activeDialog == null) {
@@ -149,7 +158,7 @@ fun FocusSessionOverlayScreen(
             if (!launched) {
                 activeDialog = OverlayDialog.AppFallback(
                     appName = app.appName,
-                    detail = context.getString(R.string.custom_allowlist_custom_badge),
+                    detail = app.packageName,
                 )
             }
         }
@@ -202,18 +211,14 @@ fun FocusSessionOverlayScreen(
                                 onDismiss = onDismissTimeLockNotice,
                             )
                         }
-                        if (!hasOverlayPermission && !isSystemOverlayWindow) {
-                            OverlayPermissionBanner(onGrantClick = onRequestOverlayPermission)
-                        } else if (!isLocked && !isSystemOverlayWindow && !uiState.hasAutoTimeEnabled) {
-                            AntiBypassHintBanner(
-                                title = stringResource(R.string.overlay_auto_time_warning_title),
-                                description = stringResource(R.string.overlay_auto_time_warning_desc),
-                                onSetupClick = onOpenRules,
-                            )
-                        } else if (!isLocked && !isSystemOverlayWindow &&
-                            !uiState.hasAccessibilityGuard && !uiState.hasUsageAccessPermission
+                        if (!isLocked && !isSystemOverlayWindow &&
+                            permissionPrompt != SetupPermissionPromptState.AllEnabled
                         ) {
-                            AntiBypassHintBanner(onSetupClick = onOpenRules)
+                            SetupPermissionsBanner(
+                                promptState = permissionPrompt,
+                                onEnablePermissions = onOpenRules,
+                                onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                            )
                         }
                         AllowedAppsSection(
                             customAllowedApps = uiState.customAllowedApps,
@@ -243,23 +248,15 @@ fun FocusSessionOverlayScreen(
                         }
                     }
 
-                    if (!hasOverlayPermission && !isSystemOverlayWindow) {
-                        item(key = "overlay_permission_banner") {
-                            OverlayPermissionBanner(onGrantClick = onRequestOverlayPermission)
-                        }
-                    } else if (!isLocked && !isSystemOverlayWindow && !uiState.hasAutoTimeEnabled) {
-                        item(key = "auto_time_warning_banner") {
-                            AntiBypassHintBanner(
-                                title = stringResource(R.string.overlay_auto_time_warning_title),
-                                description = stringResource(R.string.overlay_auto_time_warning_desc),
-                                onSetupClick = onOpenRules,
-                            )
-                        }
-                    } else if (!isLocked && !isSystemOverlayWindow &&
-                        !uiState.hasAccessibilityGuard && !uiState.hasUsageAccessPermission
+                    if (!isLocked && !isSystemOverlayWindow &&
+                        permissionPrompt != SetupPermissionPromptState.AllEnabled
                     ) {
-                        item(key = "anti_bypass_hint_banner") {
-                            AntiBypassHintBanner(onSetupClick = onOpenRules)
+                        item(key = "focus_permissions_prompt") {
+                            SetupPermissionsBanner(
+                                promptState = permissionPrompt,
+                                onEnablePermissions = onOpenRules,
+                                onEnableUninstallProtection = onRequestEnableDeviceAdmin,
+                            )
                         }
                     }
 
@@ -328,164 +325,6 @@ fun FocusSessionOverlayScreen(
                 )
             }
             null -> Unit
-        }
-    }
-}
-
-@Composable
-private fun OverlayPermissionBanner(
-    onGrantClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("overlay_permission_banner")
-            .neuRaised(
-                cornerRadius = 20.dp,
-                backgroundColor = VesperPrimaryContainer,
-                depth = NeuDepth.RaisedSmall,
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .neuPressed(
-                    cornerRadius = 10.dp,
-                    backgroundColor = VesperSurfaceContainerLow,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Layers,
-                contentDescription = null,
-                tint = VesperPrimary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.overlay_permission_title),
-                style = MaterialTheme.typography.labelMedium,
-                color = VesperOnSurface,
-            )
-            Text(
-                text = stringResource(R.string.overlay_permission_needed_desc),
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnSurfaceVariant,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .testTag("grant_overlay_permission_button")
-                .minimumInteractiveComponentSize()
-                .neuRaised(
-                    cornerRadius = 999.dp,
-                    backgroundColor = VesperPrimary,
-                    depth = NeuDepth.RaisedSmall,
-                )
-                .clip(CircleShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(color = VesperOnPrimary),
-                    role = Role.Button,
-                    onClick = onGrantClick,
-                )
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.overlay_permission_grant_cta),
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnPrimary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun AntiBypassHintBanner(
-    onSetupClick: () -> Unit,
-    title: String = stringResource(R.string.overlay_guard_hint_title),
-    description: String = stringResource(R.string.overlay_guard_hint_desc),
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("anti_bypass_hint_banner")
-            .neuRaised(
-                cornerRadius = 20.dp,
-                backgroundColor = VesperSurfaceContainer,
-                depth = NeuDepth.RaisedSmall,
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .neuPressed(
-                    cornerRadius = 10.dp,
-                    backgroundColor = VesperSurfaceContainerLow,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Security,
-                contentDescription = null,
-                tint = VesperPrimary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = VesperOnSurface,
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnSurfaceVariant,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .testTag("setup_anti_bypass_button")
-                .minimumInteractiveComponentSize()
-                .neuRaised(
-                    cornerRadius = 999.dp,
-                    backgroundColor = VesperPrimary,
-                    depth = NeuDepth.RaisedSmall,
-                )
-                .clip(CircleShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(color = VesperOnPrimary),
-                    role = Role.Button,
-                    onClick = onSetupClick,
-                )
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.overlay_guard_hint_cta),
-                style = MaterialTheme.typography.labelSmall,
-                color = VesperOnPrimary,
-            )
         }
     }
 }
@@ -909,14 +748,13 @@ private fun CustomOverlayAllowedAppRow(
                     style = MaterialTheme.typography.bodyMedium,
                     color = VesperOnSurface,
                 )
-                Text(
-                    text = stringResource(
-                        if (isBlockedConflict) R.string.custom_allowlist_blocked_conflict_short
-                        else R.string.custom_allowlist_custom_badge,
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isBlockedConflict) VesperError else VesperOnSurfaceVariant,
-                )
+                if (isBlockedConflict) {
+                    Text(
+                        text = stringResource(R.string.custom_allowlist_blocked_conflict_short),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VesperError,
+                    )
+                }
             }
         }
 
