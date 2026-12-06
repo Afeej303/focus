@@ -81,6 +81,7 @@ object FocusGuardEvaluator {
         // SystemUI & Android framework dialogs
         "com.android.systemui",
         "android",
+        "com.android.intentresolver",
 
         // Google Play services dialogs
         "com.google.android.gms",
@@ -159,14 +160,28 @@ object FocusGuardEvaluator {
      */
     const val WEBAPK_PACKAGE_PREFIX: String = "org.chromium.webapk."
 
+    /**
+     * System dialog `AccessibilityEvent.className` substrings (credential confirmation and
+     * runtime permission prompts) allowed when hosted by a Settings or PermissionController
+     * package, unless the class name also matches a sensitive token in
+     * [TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS].
+     */
+    val SYSTEM_DIALOG_CLASS_TOKENS: List<String> = listOf(
+        "ConfirmDeviceCredential",
+        "ConfirmLock",
+        "GrantPermissions",
+    )
+
+    val PERMISSION_CONTROLLER_PACKAGES: Set<String> = setOf(
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.samsung.android.permissioncontroller",
+    )
+
     private val SETTINGS_AND_RESTRICTED_PACKAGES = KNOWN_SETTINGS_PACKAGES +
         PACKAGE_INSTALLER_PACKAGES +
         OEM_RESTRICTED_SYSTEM_PACKAGES +
-        setOf(
-            "com.android.permissioncontroller",
-            "com.google.android.permissioncontroller",
-            "com.samsung.android.permissioncontroller",
-        )
+        PERMISSION_CONTROLLER_PACKAGES
 
     /**
      * Exact match for legitimate Android Settings packages allowed in the fail-closed
@@ -203,9 +218,22 @@ object FocusGuardEvaluator {
         return packageName.lowercase(Locale.US).startsWith(WEBAPK_PACKAGE_PREFIX)
     }
 
+    fun isPermissionControllerPackage(packageName: String): Boolean {
+        val lower = packageName.lowercase(Locale.US)
+        return lower in PERMISSION_CONTROLLER_PACKAGES || lower.endsWith(".permissioncontroller")
+    }
+
     fun isTimeLockBlockedSettingsClass(className: String?): Boolean {
         if (className.isNullOrBlank()) return false
         return TIME_LOCK_BLOCKED_SETTINGS_CLASS_SUBSTRINGS.any { token ->
+            className.contains(token, ignoreCase = true)
+        }
+    }
+
+    fun isAllowedSystemDialogClass(className: String?): Boolean {
+        if (className.isNullOrBlank()) return false
+        if (isTimeLockBlockedSettingsClass(className)) return false
+        return SYSTEM_DIALOG_CLASS_TOKENS.any { token ->
             className.contains(token, ignoreCase = true)
         }
     }
@@ -291,11 +319,16 @@ object FocusGuardEvaluator {
         }
 
         val isSettingsBlocking = isSettingsPackageForBlocking(packageName, resolvedSettingsPackages)
+        val isAllowedSystemDialog = isAllowedSystemDialogClass(className) &&
+            (isSettingsBlocking || isPermissionControllerPackage(packageName)) &&
+            !isPackageInstallerPackage(packageName) &&
+            !isOemRestrictedSystemPackage(packageName)
 
         // 1. While a Time Lock is active, always block package installers, OEM restricted
         // system packages, and sensitive class-name tokens; block the entire Settings package
         // when FULL, or fail-closed when TARGETED and WebGuardService is not running
-        // (always checked before the auto-time branch).
+        // (always checked before the auto-time branch), while still permitting safe system
+        // credential/permission dialogs from Settings or PermissionController.
         if (isTimeLockActive) {
             if (isPackageInstallerPackage(packageName)) {
                 return BlockDecision(
@@ -304,16 +337,19 @@ object FocusGuardEvaluator {
                     blockedPackageName = packageName,
                 )
             }
-            val blockWholeSettingsPackage = settingsProtection == SettingsProtection.FULL ||
-                (settingsProtection == SettingsProtection.TARGETED && !webGuardRunning)
-            if (blockWholeSettingsPackage && isSettingsBlocking) {
+            if (isOemRestrictedSystemPackage(packageName)) {
                 return BlockDecision(
                     shouldBlock = true,
                     reason = BlockReason.TIME_LOCK_PROTECTED,
                     blockedPackageName = packageName,
                 )
             }
-            if (isOemRestrictedSystemPackage(packageName)) {
+            if (isAllowedSystemDialog) {
+                return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+            }
+            val blockWholeSettingsPackage = settingsProtection == SettingsProtection.FULL ||
+                (settingsProtection == SettingsProtection.TARGETED && !webGuardRunning)
+            if (blockWholeSettingsPackage && isSettingsBlocking) {
                 return BlockDecision(
                     shouldBlock = true,
                     reason = BlockReason.TIME_LOCK_PROTECTED,
@@ -405,6 +441,9 @@ object FocusGuardEvaluator {
 
         // 4. Active focus window allowlist enforcement (always active during focus windows)
         if (!isFocusActive) {
+            return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
+        }
+        if (isAllowedSystemDialog) {
             return BlockDecision(shouldBlock = false, reason = BlockReason.NONE)
         }
         if (isSettingsOrRestrictedSystemPackage(packageName, resolvedSettingsPackages)) {

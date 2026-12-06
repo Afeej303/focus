@@ -2978,6 +2978,223 @@ class ExampleUnitTest {
             ),
         )
     }
+
+    @Test
+    fun systemDialogClasses_allowedInFocusWindowAndFullTimeLock_withoutWeakeningProtections() {
+        val ownPkg = "com.aistudio.vesperfocus.vqtrmn"
+
+        // 1. Helper matching: case-insensitive contains, and false when combined with any sensitive token
+        assertEquals(
+            listOf("ConfirmDeviceCredential", "ConfirmLock", "GrantPermissions"),
+            FocusGuardEvaluator.SYSTEM_DIALOG_CLASS_TOKENS,
+        )
+        assertTrue(FocusGuardEvaluator.isAllowedSystemDialogClass("com.android.settings.password.ConfirmDeviceCredentialActivity"))
+        assertTrue(FocusGuardEvaluator.isAllowedSystemDialogClass("com.android.settings.password.confirmlockpattern"))
+        assertTrue(FocusGuardEvaluator.isAllowedSystemDialogClass("com.android.permissioncontroller.permission.ui.GRANTPERMISSIONSACTIVITY"))
+        assertFalse(FocusGuardEvaluator.isAllowedSystemDialogClass(null))
+        assertFalse(FocusGuardEvaluator.isAllowedSystemDialogClass(""))
+        assertFalse(FocusGuardEvaluator.isAllowedSystemDialogClass("com.android.settings.SubSettings"))
+        assertFalse(FocusGuardEvaluator.isAllowedSystemDialogClass("com.android.settings.ConfirmDeviceCredentialDeviceAdmin"))
+        assertFalse(FocusGuardEvaluator.isAllowedSystemDialogClass("com.android.settings.ConfirmLockAccessibility"))
+        assertFalse(FocusGuardEvaluator.isAllowedSystemDialogClass("com.android.permissioncontroller.GrantPermissionsAppInfo"))
+
+        // 2. ConfirmDeviceCredentialActivity and ConfirmLockPattern from Settings are allowed
+        //    in a focus window, under FULL Time Lock, and under fail-closed TARGETED Time Lock
+        val allowedSettingsDialogClasses = listOf(
+            "com.android.settings.password.ConfirmDeviceCredentialActivity",
+            "com.android.settings.password.ConfirmLockPattern",
+        )
+        allowedSettingsDialogClasses.forEach { dialogClass ->
+            val focusDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf("com.phonepe.app"),
+                activeImePackages = emptySet(),
+                isFocusActive = true,
+                className = dialogClass,
+                isTimeLockActive = false,
+            )
+            assertFalse("Expected $dialogClass to be allowed in focus window", focusDecision.shouldBlock)
+            assertEquals(BlockReason.NONE, focusDecision.reason)
+
+            val fullLockDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf("com.phonepe.app"),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                className = dialogClass,
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.FULL,
+            )
+            assertFalse("Expected $dialogClass to be allowed under FULL Time Lock", fullLockDecision.shouldBlock)
+            assertEquals(BlockReason.NONE, fullLockDecision.reason)
+
+            val fullLockAndFocusDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf("com.phonepe.app"),
+                activeImePackages = emptySet(),
+                isFocusActive = true,
+                className = dialogClass,
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.FULL,
+            )
+            assertFalse("Expected $dialogClass to be allowed in focus window + FULL Time Lock", fullLockAndFocusDecision.shouldBlock)
+
+            val failClosedTargetedDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf("com.phonepe.app"),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                className = dialogClass,
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.TARGETED,
+                webGuardRunning = false,
+            )
+            assertFalse("Expected $dialogClass to be allowed under fail-closed TARGETED Time Lock", failClosedTargetedDecision.shouldBlock)
+        }
+
+        // 3. GrantPermissionsActivity from permissioncontroller is allowed in focus window & FULL Time Lock
+        val permissionControllerPackages = listOf(
+            "com.google.android.permissioncontroller",
+            "com.android.permissioncontroller",
+            "com.samsung.android.permissioncontroller",
+        )
+        permissionControllerPackages.forEach { pkg ->
+            val focusDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf("com.phonepe.app"),
+                activeImePackages = emptySet(),
+                isFocusActive = true,
+                className = "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+                isTimeLockActive = false,
+            )
+            assertFalse("Expected GrantPermissionsActivity from $pkg to be allowed in focus window", focusDecision.shouldBlock)
+            assertEquals(BlockReason.NONE, focusDecision.reason)
+
+            val fullLockDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf("com.phonepe.app"),
+                activeImePackages = emptySet(),
+                isFocusActive = true,
+                className = "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.FULL,
+            )
+            assertFalse("Expected GrantPermissionsActivity from $pkg to be allowed under FULL Time Lock", fullLockDecision.shouldBlock)
+        }
+
+        // 4. Plain SubSettings and DeviceAdmin classes are still blocked in focus window and FULL Time Lock
+        val blockedSettingsClasses = listOf(
+            "com.android.settings.SubSettings",
+            "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+            "com.android.settings.ConfirmDeviceCredentialDeviceAdmin",
+        )
+        blockedSettingsClasses.forEach { blockedClass ->
+            val focusDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf("com.phonepe.app"),
+                activeImePackages = emptySet(),
+                isFocusActive = true,
+                className = blockedClass,
+                isTimeLockActive = false,
+            )
+            assertTrue("Expected $blockedClass to remain blocked in focus window", focusDecision.shouldBlock)
+            assertEquals(BlockReason.FOCUS_SESSION, focusDecision.reason)
+
+            val fullLockDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = "com.android.settings",
+                ownPackageName = ownPkg,
+                allowedExternalPackages = setOf("com.phonepe.app"),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                className = blockedClass,
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.FULL,
+            )
+            assertTrue("Expected $blockedClass to remain blocked under FULL Time Lock", fullLockDecision.shouldBlock)
+            assertEquals(BlockReason.TIME_LOCK_PROTECTED, fullLockDecision.reason)
+        }
+
+        // DeviceAdmin is also blocked under NONE Time Lock (class-token layer)
+        val deviceAdminNoneLock = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.settings",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = false,
+            className = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+            isTimeLockActive = true,
+            settingsProtection = SettingsProtection.NONE,
+        )
+        assertTrue(deviceAdminNoneLock.shouldBlock)
+        assertEquals(BlockReason.TIME_LOCK_PROTECTED, deviceAdminNoneLock.reason)
+
+        // 5. Installers and OEM restricted packages are NEVER bypassed, even with matching dialog class names
+        val neverBypassPackages = listOf(
+            "com.google.android.packageinstaller",
+            "com.android.packageinstaller",
+            "com.samsung.android.packageinstaller",
+            "com.miui.securitycenter",
+            "com.vivo.permissionmanager",
+            "com.samsung.android.lool",
+        )
+        neverBypassPackages.forEach { pkg ->
+            val lockDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = false,
+                className = "$pkg.GrantPermissionsActivity",
+                isTimeLockActive = true,
+                settingsProtection = SettingsProtection.FULL,
+            )
+            assertTrue("Expected $pkg to remain blocked under Time Lock", lockDecision.shouldBlock)
+            assertEquals(BlockReason.TIME_LOCK_PROTECTED, lockDecision.reason)
+
+            val focusDecision = FocusGuardEvaluator.evaluatePackageBlock(
+                packageName = pkg,
+                ownPackageName = ownPkg,
+                allowedExternalPackages = emptySet(),
+                activeImePackages = emptySet(),
+                isFocusActive = true,
+                className = "$pkg.ConfirmDeviceCredentialActivity",
+                isTimeLockActive = false,
+            )
+            assertTrue("Expected $pkg to remain blocked in focus window", focusDecision.shouldBlock)
+            assertEquals(BlockReason.FOCUS_SESSION, focusDecision.reason)
+        }
+
+        // 6. com.android.intentresolver is always allowed
+        assertTrue("com.android.intentresolver" in FocusGuardEvaluator.ALWAYS_ALLOWED_SYSTEM_PACKAGES)
+        val intentResolverFocus = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.intentresolver",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = true,
+            isTimeLockActive = false,
+        )
+        assertFalse("Expected com.android.intentresolver to be allowed in focus window", intentResolverFocus.shouldBlock)
+        assertEquals(BlockReason.NONE, intentResolverFocus.reason)
+
+        val intentResolverFullLock = FocusGuardEvaluator.evaluatePackageBlock(
+            packageName = "com.android.intentresolver",
+            ownPackageName = ownPkg,
+            allowedExternalPackages = emptySet(),
+            activeImePackages = emptySet(),
+            isFocusActive = true,
+            isTimeLockActive = true,
+            settingsProtection = SettingsProtection.FULL,
+        )
+        assertFalse("Expected com.android.intentresolver to be allowed under FULL Time Lock", intentResolverFullLock.shouldBlock)
+    }
 }
 
 private class InMemorySharedPreferences : SharedPreferences {
