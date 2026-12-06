@@ -6,10 +6,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -258,7 +260,10 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Settings").assertIsDisplayed()
         composeRule.onNodeWithTag("rules_overlay_permission_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("rule_block_notifications").performClick()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("rule_block_notifications"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rule_block_notifications").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertTrue(blockNotificationsToggled)
     }
@@ -427,7 +432,8 @@ class ExampleRobolectricTest {
                         `durationMinutes` INTEGER NOT NULL,
                         `daysMask` TEXT NOT NULL,
                         `isEnabled` INTEGER NOT NULL,
-                        `oneTimeTriggerAtMillis` INTEGER
+                        `createdAt` INTEGER NOT NULL,
+                        `oneTimeStartMillis` INTEGER NOT NULL
                     )
                     """.trimIndent(),
                 )
@@ -435,12 +441,12 @@ class ExampleRobolectricTest {
                     """
                     CREATE TABLE IF NOT EXISTS `allowed_app_rules` (
                         `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        `packageName` TEXT NOT NULL,
                         `appName` TEXT NOT NULL,
-                        `category` TEXT NOT NULL,
+                        `permissionMode` TEXT NOT NULL,
                         `iconKey` TEXT NOT NULL,
                         `isPermitted` INTEGER NOT NULL,
-                        `permissionMode` TEXT NOT NULL
+                        `isHighlighted` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL
                     )
                     """.trimIndent(),
                 )

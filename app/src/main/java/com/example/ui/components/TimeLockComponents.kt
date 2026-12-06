@@ -1148,8 +1148,6 @@ private fun SettingsProtectionOptionRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag(testTag)
-            .minimumInteractiveComponentSize()
             .then(
                 if (selected) {
                     Modifier.neuPressed(16.dp, VesperSurfaceContainerLow)
@@ -1157,13 +1155,20 @@ private fun SettingsProtectionOptionRow(
                     Modifier.neuRaised(16.dp, VesperSurfaceContainer, NeuDepth.RaisedSmall)
                 },
             )
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .clip(RoundedCornerShape(16.dp)),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
+                .minimumInteractiveComponentSize()
+                .clickable(onClick = onClick)
+                .padding(
+                    start = 14.dp,
+                    end = 14.dp,
+                    top = 11.dp,
+                    bottom = if (supportingText != null) 6.dp else 11.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1190,11 +1195,16 @@ private fun SettingsProtectionOptionRow(
                 text = supportingText,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isSupportingWarning) VesperError else VesperOnSurfaceVariant,
-                modifier = if (supportingTestTag != null) {
-                    Modifier.testTag(supportingTestTag)
-                } else {
-                    Modifier
-                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 11.dp)
+                    .then(
+                        if (supportingTestTag != null) {
+                            Modifier.testTag(supportingTestTag)
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
         }
     }
